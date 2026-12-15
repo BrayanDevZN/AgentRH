@@ -5,9 +5,14 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 
-from rhhub.domain import exceptions as ex
-from rhhub.domain import rules
-from rhhub.domain.models import ProfilePhoto, Role, User
+import exceptions as ex
+from logs import log as _log
+from repository.database.models import Role, User, UserPhoto
+
+from . import rules
+from .photo import validate_photo
+
+log = _log.getChild("service.user")
 
 
 @dataclass(frozen=True)
@@ -22,12 +27,13 @@ class Update:
 
 
 class UserService:
-    def __init__(self, users, hasher, refresh_tokens, policy):
-        self.users, self.hasher, self.refresh_tokens, self.policy = users, hasher, refresh_tokens, policy
+    def __init__(self, user_aside, hasher, cache, policy):
+        self.users, self.hasher, self.cache, self.policy = user_aside, hasher, cache, policy
 
     async def me(self, public_id: uuid.UUID) -> User:
         user = await self.users.find_by_public_id(public_id)
         if user is None:
+            log.warning("Sessão de usuário que não existe mais: %s", public_id)
             raise ex.Unauthorized("Sessão inválida.")
         return user
 
@@ -40,22 +46,26 @@ class UserService:
 
     async def update(self, public_id: uuid.UUID, change: Update) -> User:
         user = await self.me(public_id)
-        age = user.age if change.age is None else rules.age(change.age)
-        gender = user.gender if change.gender is None else rules.gender(change.gender)
-        cpf = user.cpf
+        if change.age is not None:
+            user.age = rules.age(change.age)
+        if change.gender is not None:
+            user.gender = rules.gender(change.gender)
         if change.cpf is not None:
             if user.cpf is not None:
                 raise ex.Unprocessable("O CPF não pode ser alterado.")
             cpf = rules.cpf(change.cpf)
             if await self.users.exists_by_cpf(cpf):
                 raise ex.Conflict("Esse CPF já está cadastrado.")
-        two_factor = user.two_factor
+            user.cpf = cpf
         if change.two_factor is not None:
             if user.is_google and change.two_factor:
                 raise ex.Unprocessable("Contas do Google não usam verificação em duas etapas.")
-            two_factor = change.two_factor
-        name = user.name if change.name is None else rules.name(change.name)
-        return await self.users.save(user.with_name(name).with_profile(cpf, age, gender).with_two_factor(two_factor))
+            user.two_factor = change.two_factor
+        if change.name is not None:
+            user.name = rules.name(change.name)
+        saved = await self.users.save(user)
+        log.info("Perfil atualizado: %s", saved.email)
+        return saved
 
     async def complete_profile(self, public_id: uuid.UUID, cpf, age, gender) -> User:
         """Completa o cadastro de quem entrou com o Google: CPF, idade e gênero juntos e obrigatórios."""
@@ -73,21 +83,24 @@ class UserService:
         if user.is_google:
             ok = True
         else:
-            ok = user.password_hash is not None and await self.hasher.matches(password, user.password_hash)
+            ok = user.password is not None and await self.hasher.matches(password, user.password)
         if not ok:
+            log.warning("Exclusão de conta com senha incorreta: %s", user.email)
             raise ex.Unauthorized("Senha incorreta.")
         await self.users.delete_by_public_id(public_id)
-        await self.refresh_tokens.revoke(public_id)
+        await self.cache.revoke_refresh_token(public_id)
+        log.info("Conta excluída: %s", user.email)
 
 
 class ProfilePhotoService:
     """Foto de perfil: o dono troca e remove; o dono e os admins veem."""
 
-    def __init__(self, photos, users):
-        self.photos, self.users = photos, users
+    def __init__(self, user_photo_aside, user_aside):
+        self.photos, self.users = user_photo_aside, user_aside
 
     async def upload(self, actor: User, content: bytes | None) -> None:
-        await self.photos.save(actor.id, ProfilePhoto.of(content))
+        data, content_type = validate_photo(content)
+        await self.photos.save(actor.id, data, content_type)
 
     async def remove(self, actor: User) -> None:
         await self.photos.delete(actor.id)
@@ -95,12 +108,13 @@ class ProfilePhotoService:
     async def has(self, user: User) -> bool:
         return await self.photos.exists(user.id)
 
-    async def get(self, actor: User, target_public_id: uuid.UUID | None) -> ProfilePhoto:
+    async def get(self, actor: User, target_public_id: uuid.UUID | None) -> UserPhoto:
         """target_public_id nulo significa a própria foto. Ver a de outro usuário é só para admin."""
         if target_public_id is None or target_public_id == actor.public_id:
             photo = await self.photos.find(actor.id)
         else:
             if not actor.is_admin:
+                log.warning("%s tentou ver a foto de outro usuário", actor.email)
                 raise ex.Forbidden("Você não pode ver a foto de outro usuário.")
             target = await self.users.find_by_public_id(target_public_id)
             if target is None:
@@ -114,8 +128,8 @@ class ProfilePhotoService:
 class AdminService:
     """Administração de usuários, seguindo a tabela de permissões (admin e admin raiz)."""
 
-    def __init__(self, users, refresh_tokens, policy):
-        self.users, self.refresh_tokens, self.policy = users, refresh_tokens, policy
+    def __init__(self, user_aside, cache, policy):
+        self.users, self.cache, self.policy = user_aside, cache, policy
 
     async def list_users(self, actor: User) -> list[User]:
         self.policy.require_admin(actor)
@@ -139,14 +153,18 @@ class AdminService:
             self.policy.check_promote(actor, target)
         else:
             self.policy.check_demote(actor, target)
-        return await self.users.save(target.with_role(role))
+        target.role = role
+        saved = await self.users.save(target)
+        log.info("%s mudou o papel de %s para %s", actor.email, saved.email, role.value)
+        return saved
 
     async def delete_user(self, actor: User, public_id: uuid.UUID) -> None:
         """Só o admin raiz exclui contas de terceiros; a conta do raiz não é excluída."""
         target = await self._find(public_id)
         self.policy.check_delete(actor, target)
         await self.users.delete_by_public_id(public_id)
-        await self.refresh_tokens.revoke(public_id)
+        await self.cache.revoke_refresh_token(public_id)
+        log.info("%s excluiu a conta de %s", actor.email, target.email)
 
     async def _find(self, public_id: uuid.UUID) -> User:
         user = await self.users.find_by_public_id(public_id)

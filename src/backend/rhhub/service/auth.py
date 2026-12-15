@@ -7,10 +7,14 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from rhhub.domain import exceptions as ex
-from rhhub.domain import rules
-from rhhub.domain.auth import CodePurpose, JwtService, TokenType
-from rhhub.domain.models import AuthProvider, Role, User
+import exceptions as ex
+from auth import CodePurpose, JwtService, TokenType
+from logs import log as _log
+from repository.database.models import AuthProvider, Role, User
+
+from . import rules
+
+log = _log.getChild("service.auth")
 
 BAD_CREDENTIALS = "E-mail ou senha incorretos."
 ALREADY_SET_UP = "O sistema já foi configurado: já existe um administrador."
@@ -44,11 +48,11 @@ class CodeSent:
 
 
 class AuthService:
-    def __init__(self, users, hasher, jwt: JwtService, refresh_tokens, codes, composer, email_sender, google,
-                 expose_code: bool = False, clock=lambda: datetime.now(timezone.utc), policy=None):
-        self.users, self.hasher, self.jwt = users, hasher, jwt
-        self.refresh_tokens, self.codes, self.composer = refresh_tokens, codes, composer
-        self.email, self.google = email_sender, google
+    def __init__(self, user_aside, hasher, jwt: JwtService, cache, composer, sender, google, expose_code: bool = False,
+                 clock=lambda: datetime.now(timezone.utc), policy=None):
+        """`user_aside`: AsideManager.user_aside. `cache`: CacheManager (códigos e refresh tokens). `sender`: e-mail."""
+        self.users, self.hasher, self.jwt, self.cache = user_aside, hasher, jwt, cache
+        self.composer, self.email, self.google = composer, sender, google
         self.expose_code, self.clock, self.policy = expose_code, clock, policy
         self._setup_lock = asyncio.Lock()
 
@@ -72,6 +76,7 @@ class AuthService:
                                           role=Role.ADMIN)
             if self.policy is not None and not self.policy.root_email:
                 self.policy.root_email = session.user.email
+            log.info("Primeiro administrador criado: %s", session.user.email)
             return session
 
     async def register(self, raw_name, raw_email, raw_cpf, raw_age, raw_gender, raw_password, raw_code,
@@ -83,10 +88,12 @@ class AuthService:
             raise ex.Conflict("Esse e-mail já está cadastrado.")
         if await self.users.exists_by_cpf(cpf):
             raise ex.Conflict("Esse CPF já está cadastrado.")
-        await self.codes.verify(CodePurpose.SIGNUP, address, code)
+        await self.cache.verify_code(CodePurpose.SIGNUP, address, code)
         hashed = await self.hasher.hash(password)
-        user = await self.users.save(User(None, uuid.uuid4(), name, address, cpf, age, gender, hashed, False,
-                                          role, AuthProvider.LOCAL, None))
+        user = await self.users.save(User(public_id=uuid.uuid4(), name=name, email=address, cpf=cpf, age=age,
+                                          gender=gender, password=hashed, two_factor=False, role=role,
+                                          provider=AuthProvider.LOCAL))
+        log.info("Conta criada: %s (%s)", user.email, role.value)
         return await self._open_session(user)
 
     # ---- login ----
@@ -94,12 +101,15 @@ class AuthService:
         address = rules.email(raw_email)
         user = await self.users.find_by_email(address)
         if user is None:
+            log.warning("Login de e-mail sem conta: %s", address)
             raise ex.NotFound(NO_ACCOUNT)
-        if user.is_google or user.password_hash is None:
+        if user.is_google or user.password is None:
             raise ex.Unauthorized("Essa conta usa o login com Google.")
-        if not await self.hasher.matches(password, user.password_hash):
+        if not await self.hasher.matches(password, user.password):
+            log.warning("Senha incorreta para %s", address)
             raise ex.Unauthorized(BAD_CREDENTIALS)
         if user.two_factor:
+            log.info("Login de %s pede o segundo fator", address)
             return LoginResult(None, self.jwt.issue(user.public_id, TokenType.TWO_FACTOR, self.clock()))
         return LoginResult(await self._open_session(user))
 
@@ -112,48 +122,55 @@ class AuthService:
         claims = self.jwt.verify(two_factor_token, TokenType.TWO_FACTOR, self.clock())
         code = rules.code(raw_code)
         user = await self._user_or_unauthorized(claims.subject)
-        await self.codes.verify(CodePurpose.TWO_FACTOR, user.email, code)
+        await self.cache.verify_code(CodePurpose.TWO_FACTOR, user.email, code)
         return await self._open_session(user)
 
     # ---- sessão ----
     async def refresh(self, refresh_token) -> str:
         """Gera um access token novo. O refresh token continua o mesmo, até expirar ou ser revogado."""
         claims = self.jwt.verify(refresh_token, TokenType.REFRESH, self.clock())
-        if not await self.refresh_tokens.is_current(claims.subject, claims.id):
+        if not await self.cache.is_current_refresh_token(claims.subject, claims.id):
+            log.warning("Refresh token revogado ou substituído: %s", claims.subject)
             raise ex.Unauthorized("Sessão encerrada. Entre de novo.")
         user = await self._user_or_unauthorized(claims.subject)
         return self.jwt.issue(user.public_id, TokenType.ACCESS, self.clock())
 
     async def logout(self, public_id: uuid.UUID) -> None:
-        await self.refresh_tokens.revoke(public_id)
+        await self.cache.revoke_refresh_token(public_id)
 
     # ---- senha ----
     async def change_password(self, public_id, current, raw_new_password) -> None:
         new_password = rules.password(raw_new_password)
         user = await self._user_or_unauthorized(public_id)
-        if user.is_google or user.password_hash is None:
+        if user.is_google or user.password is None:
             raise ex.Unprocessable("Contas do Google não têm senha.")
-        if not await self.hasher.matches(current, user.password_hash):
+        if not await self.hasher.matches(current, user.password):
+            log.warning("Troca de senha com senha atual incorreta: %s", user.email)
             raise ex.Unauthorized("Senha atual incorreta.")
-        await self.users.save(user.with_password_hash(await self.hasher.hash(new_password)))
-        await self.refresh_tokens.revoke(public_id)
+        user.password = await self.hasher.hash(new_password)
+        await self.users.save(user)
+        await self.cache.revoke_refresh_token(public_id)
+        log.info("Senha trocada: %s", user.email)
 
     async def request_password_reset(self, raw_email) -> CodeSent:
         """Responde igual exista ou não a conta, para não revelar quem está cadastrado."""
         address = rules.email(raw_email)
         user = await self.users.find_by_email(address)
         if user is None or user.is_google:
+            log.info("Recuperação de senha pedida para e-mail sem conta local: %s", address)
             return CodeSent(None)
         return await self._send_code(CodePurpose.PASSWORD_RESET, address, user.name)
 
     async def reset_password(self, raw_email, raw_code, raw_new_password) -> None:
         address, code, new_password = rules.email(raw_email), rules.code(raw_code), rules.password(raw_new_password)
-        await self.codes.verify(CodePurpose.PASSWORD_RESET, address, code)
+        await self.cache.verify_code(CodePurpose.PASSWORD_RESET, address, code)
         user = await self.users.find_by_email(address)
         if user is None:
             raise ex.Unauthorized("Código inválido ou expirado.")
-        await self.users.save(user.with_password_hash(await self.hasher.hash(new_password)))
-        await self.refresh_tokens.revoke(user.public_id)
+        user.password = await self.hasher.hash(new_password)
+        await self.users.save(user)
+        await self.cache.revoke_refresh_token(user.public_id)
+        log.info("Senha redefinida: %s", address)
 
     # ---- Google ----
     def google_enabled(self) -> bool:
@@ -182,20 +199,24 @@ class AuthService:
         try:
             address = rules.email(profile.email)
         except ex.Invalid:
+            log.warning("Login do Google recusado (não é @gmail.com): %s", profile.email)
             raise ex.Forbidden("Só contas @gmail.com podem entrar.") from None
         user = await self.users.find_by_google_sub(profile.sub)
         if user is None:
             existing = await self.users.find_by_email(address)
             if existing is not None:
-                user = await self.users.save(existing.with_google_sub(profile.sub))
+                existing.google_sub = profile.sub
+                user = await self.users.save(existing)
         if user is not None and role == Role.ADMIN and not user.is_admin:
-            user = await self.users.save(user.with_role(Role.ADMIN))
+            user.role = Role.ADMIN
+            user = await self.users.save(user)
         if user is None:
             if not create_if_missing:
                 raise ex.NotFound(NO_ACCOUNT)
             name = address.split("@")[0] if not profile.name.strip() else rules.name(profile.name)
-            user = await self.users.save(User(None, uuid.uuid4(), name, address, None, None, None, None, False,
-                                              role, AuthProvider.GOOGLE, profile.sub))
+            user = await self.users.save(User(public_id=uuid.uuid4(), name=name, email=address, two_factor=False,
+                                              role=role, provider=AuthProvider.GOOGLE, google_sub=profile.sub))
+            log.info("Conta criada pelo Google: %s", address)
         return await self._open_session(user)
 
     # ---- admin raiz ----
@@ -204,20 +225,26 @@ class AuthService:
         address, password = rules.email(raw_email), rules.password(raw_password)
         existing = await self.users.find_by_email(address)
         if existing is not None:
-            return existing if existing.is_admin else await self.users.save(existing.with_role(Role.ADMIN))
+            if existing.is_admin:
+                return existing
+            existing.role = Role.ADMIN
+            return await self.users.save(existing)
         hashed = await self.hasher.hash(password)
-        return await self.users.save(User(None, uuid.uuid4(), "Administrador", address, None, None, None, hashed,
-                                          False, Role.ADMIN, AuthProvider.LOCAL, None))
+        user = await self.users.save(User(public_id=uuid.uuid4(), name="Administrador", email=address, password=hashed,
+                                          two_factor=False, role=Role.ADMIN, provider=AuthProvider.LOCAL))
+        log.info("Administrador raiz criado: %s", address)
+        return user
 
     # ---- internos ----
     async def _send_code(self, purpose: CodePurpose, address: str, name: str) -> CodeSent:
-        code = await self.codes.issue(purpose, address)
+        code = await self.cache.issue_code(purpose, address)
         await self.email.send(self.composer.verification_code(purpose, address, name, code))
         return CodeSent(code if self.expose_code else None)
 
     async def _user_or_unauthorized(self, public_id) -> User:
         user = await self.users.find_by_public_id(public_id)
         if user is None:
+            log.warning("Sessão de usuário que não existe mais: %s", public_id)
             raise ex.Unauthorized("Sessão inválida.")
         return user
 
@@ -226,5 +253,6 @@ class AuthService:
         refresh_id = str(uuid.uuid4())
         refresh = self.jwt.issue(user.public_id, TokenType.REFRESH, now, refresh_id)
         access = self.jwt.issue(user.public_id, TokenType.ACCESS, now)
-        await self.refresh_tokens.save(user.public_id, refresh_id)
+        await self.cache.save_refresh_token(user.public_id, refresh_id)
+        log.info("Sessão aberta: %s", user.email)
         return Session(user, access, refresh)

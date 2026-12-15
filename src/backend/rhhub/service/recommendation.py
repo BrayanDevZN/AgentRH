@@ -3,15 +3,16 @@ mais parecidas. Opcionalmente já envia o currículo para todas elas."""
 
 from __future__ import annotations
 
-import logging
-import re
+import asyncio
 from dataclasses import dataclass
 
-from rhhub.domain import exceptions as ex
-from rhhub.domain.models import User, Vacancy
-from rhhub.service.resume import MAX_BYTES
+import exceptions as ex
+from logs import log as _log
+from repository.database.models import User, Vacancy
 
-log = logging.getLogger(__name__)
+from .resume import MAX_BYTES
+
+log = _log.getChild("service.recommendation")
 
 RESULTS = 10          # vagas devolvidas
 MIN_SCORE = 0.25      # similaridade mínima (cosseno, 0 a 1): abaixo disso a vaga não tem relação com o currículo
@@ -49,19 +50,20 @@ class Recommendation:
 
 
 class RecommendationService:
-    def __init__(self, store, extractor, vacancies, resumes, resume_service, clock, saved=None):
-        self.store, self.extractor, self.vacancies = store, extractor, vacancies
-        self.resumes, self.resume_service, self.clock, self.saved = resumes, resume_service, clock, saved
+    def __init__(self, vacancy_vector_store, extractor, vacancy_aside, resume_aside, resume_service, clock,
+                 saved_resume_aside=None):
+        self.store, self.extractor, self.vacancies = vacancy_vector_store, extractor, vacancy_aside
+        self.resumes, self.resume_service, self.clock, self.saved = resume_aside, resume_service, clock, saved_resume_aside
 
-    async def recommend(self, actor: User, file_name: str | None, content: bytes | None,
-                        apply_all: bool = False, saved_resume_id: int | None = None) -> list[Recommendation]:
+    async def recommend(self, actor: User, file_name: str | None, content: bytes | None, apply_all: bool = False,
+                        saved_resume_id: int | None = None) -> list[Recommendation]:
         """O currículo vem de um arquivo enviado ou de um currículo salvo do próprio candidato."""
         if saved_resume_id is not None and not content:
             found = await self.saved.find_by_id(saved_resume_id) if self.saved else None
             file = await self.saved.find_file(saved_resume_id) if found else None
             if found is None or file is None or found.user_id != actor.id:
                 raise ex.NotFound("Currículo salvo não encontrado.")
-            file_name, content = file.file_name, file.content
+            content, file_name = file[0], file[1]
         if not content:
             raise ex.Invalid("Envie o currículo.")
         if len(content) > MAX_BYTES:
@@ -69,7 +71,7 @@ class RecommendationService:
         type_ = self.extractor.detect(content)
         if type_ is None:
             raise ex.Invalid("O currículo precisa ser PDF ou DOCX.")
-        text = self.extractor.extract(content, type_)
+        text = await asyncio.to_thread(self.extractor.extract, content, type_)
         if not text.strip():
             raise ex.Unprocessable("Não encontrei texto nesse currículo. Se for um PDF escaneado, envie outro.")
 
@@ -79,13 +81,14 @@ class RecommendationService:
         by_id = {v.id: v for v in await self.vacancies.find_all()}
         applied = {r.vacancy_id for r in await self.resumes.find_by_user_id(actor.id)}
         now = self.clock()
-        found = [(by_id[h["vacancy_id"]], h["score"]) for h in hits
-                 if h["vacancy_id"] in by_id and not by_id[h["vacancy_id"]].is_expired(now)]
+        found_vacancies = [(by_id[h["vacancy_id"]], h["score"]) for h in hits
+                           if h["vacancy_id"] in by_id and not by_id[h["vacancy_id"]].is_expired(now)]
         # O reranking escolhe quais vagas entram; a lista sai da mais para a menos parecida (a nota mostrada)
-        found = sorted(found, key=lambda item: item[1], reverse=True)[:RESULTS]
+        found_vacancies = sorted(found_vacancies, key=lambda item: item[1], reverse=True)[:RESULTS]
+        log.info("Recomendação para %s: %d vaga(s)", actor.email, len(found_vacancies))
 
         result = []
-        for vacancy, score in found:
+        for vacancy, score in found_vacancies:
             if vacancy.id in applied:
                 result.append(Recommendation(vacancy, score, "already"))
             elif not apply_all:
@@ -100,7 +103,7 @@ class RecommendationService:
             return Recommendation(vacancy, score, "sent")
         except ex.Conflict:
             return Recommendation(vacancy, score, "already")
-        except ex.DomainException as e:
+        except ex.AppException as e:
             return Recommendation(vacancy, score, "failed", e.message)
         except Exception as e:  # noqa: BLE001
             log.warning("Candidatura automática à vaga %s falhou: %r", vacancy.id, e)

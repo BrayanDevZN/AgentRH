@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from rhhub.domain import exceptions as ex
-from rhhub.domain.models import ResumeFile, SavedResume, User
-from rhhub.service.resume import MAX_BYTES, clean_name
+import exceptions as ex
+from logs import log as _log
+from repository.database.models import SavedResume, User
+
+from .resume import MAX_BYTES, clean_name
+
+log = _log.getChild("service.saved_resume")
 
 MAX_SAVED = 10
 MAX_TITLE = 80
@@ -20,8 +24,8 @@ def clean_title(raw: str | None) -> str:
 
 
 class SavedResumeService:
-    def __init__(self, saved, extractor, indexing=None):
-        self.saved, self.extractor, self.indexing = saved, extractor, indexing
+    def __init__(self, saved_resume_aside, extractor, indexing=None):
+        self.saved, self.extractor, self.indexing = saved_resume_aside, extractor, indexing
 
     async def list(self, actor: User) -> list[SavedResume]:
         return await self.saved.find_by_user(actor.id)
@@ -38,8 +42,10 @@ class SavedResumeService:
             raise ex.Invalid("O currículo precisa ser PDF ou DOCX.")
         if await self.saved.count_by_user(actor.id) >= MAX_SAVED:
             raise ex.Unprocessable(f"Você pode guardar até {MAX_SAVED} currículos. Exclua algum para salvar outro.")
-        created = await self.saved.create(
-            SavedResume(None, actor.id, title, clean_name(file_name, type_.name.lower()), type_.content_type), content)
+        created = await self.saved.create(SavedResume(
+            user_id=actor.id, title=title, file=content, file_name=clean_name(file_name, type_.name.lower()),
+            content_type=type_.content_type))
+        log.info("Currículo salvo %s criado por %s", created.id, actor.email)
         if self.indexing is not None:  # entra na busca de candidatos, em segundo plano
             self.indexing.upsert(created.id)
         return created
@@ -48,7 +54,8 @@ class SavedResumeService:
         await self._mine(actor, id_)
         return await self.saved.rename(id_, clean_title(title))
 
-    async def file(self, actor: User, id_: int) -> ResumeFile:
+    async def file(self, actor: User, id_: int) -> tuple[bytes, str, str]:
+        """(conteúdo, nome do arquivo, content type)."""
         await self._mine(actor, id_)
         file = await self.saved.find_file(id_)
         if file is None:
@@ -60,6 +67,7 @@ class SavedResumeService:
         await self.saved.delete_by_id(id_)
         if self.indexing is not None:
             self.indexing.remove(id_)
+        log.info("Currículo salvo %s excluído por %s", id_, actor.email)
 
     async def _mine(self, actor: User, id_: int) -> SavedResume:
         found = await self.saved.find_by_id(id_)

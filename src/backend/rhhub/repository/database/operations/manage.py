@@ -1,0 +1,47 @@
+"""Junta todas as operações num objeto só. Recebe o mesmo `async_sessionmaker` que elas e o repassa a cada uma.
+
+    ops = OperationsManager(manager.sessions)
+    user = await ops.user_operations.find_by_email("a@b.com")
+    await ops.vacancy_operations.save(vacancy)
+
+Cada atributo tem o nome da sua classe em snake_case (UserOperations -> user_operations).
+"""
+
+from __future__ import annotations
+
+from logs import log as _log
+
+from .base import SessionMaker
+from .company import CompanyOperations
+from .company_invitation import CompanyInvitationOperations
+from .company_member import CompanyMemberOperations
+from .company_photo import CompanyPhotoOperations
+from .dead_letter import DeadLetterOperations
+from .notification import NotificationOperations
+from .resume import ResumeOperations
+from .saved_resume import SavedResumeOperations
+from .user import UserOperations
+from .user_photo import UserPhotoOperations
+from .vacancy import VacancyOperations
+from .vacancy_invitation import VacancyInvitationOperations
+from .vacancy_photo import VacancyPhotoOperations
+
+log = _log.getChild("operations")
+
+
+class OperationsManager:
+    def __init__(self, sessions: SessionMaker):
+        self.user_operations = UserOperations(sessions)
+        self.user_photo_operations = UserPhotoOperations(sessions)
+        self.company_operations = CompanyOperations(sessions)
+        self.company_photo_operations = CompanyPhotoOperations(sessions)
+        self.company_member_operations = CompanyMemberOperations(sessions)
+        self.company_invitation_operations = CompanyInvitationOperations(sessions)
+        self.vacancy_operations = VacancyOperations(sessions)
+        self.vacancy_photo_operations = VacancyPhotoOperations(sessions)
+        self.vacancy_invitation_operations = VacancyInvitationOperations(sessions)
+        self.resume_operations = ResumeOperations(sessions)
+        self.saved_resume_operations = SavedResumeOperations(sessions)
+        self.notification_operations = NotificationOperations(sessions)
+        self.dead_letter_operations = DeadLetterOperations(sessions)
+        log.info("Operações do banco prontas (13 tabelas)")

@@ -7,24 +7,27 @@ administrador do sistema pode tudo em qualquer empresa. Quem tem `members` só c
 from __future__ import annotations
 
 import dataclasses
-import logging
 
-from rhhub.domain import exceptions as ex
-from rhhub.domain import rules
-from rhhub.domain.models import (ALL_PERMISSIONS, Company, CompanyPermission, Invitation, Membership, ProfilePhoto,
-                                 User)
+import exceptions as ex
+from logs import log as _log
+from repository.database.models import Company, CompanyInvitation, CompanyMember, User
 
-log = logging.getLogger(__name__)
+from . import permissions as perms
+from . import rules
+from .permissions import ALL_PERMISSIONS, CompanyPermission
+from .photo import validate_photo
+
+log = _log.getChild("service.company")
 P = CompanyPermission
 
 
 class CompanyAccess:
     """Quem pode o quê dentro de uma empresa (também usado pelas vagas e pelas candidaturas)."""
 
-    def __init__(self, members):
-        self.members = members
+    def __init__(self, company_member_aside):
+        self.members = company_member_aside
 
-    async def membership(self, actor: User, company_id: int | None) -> Membership | None:
+    async def membership(self, actor: User, company_id: int | None) -> CompanyMember | None:
         if company_id is None or actor.id is None:
             return None
         return await self.members.find(company_id, actor.id)
@@ -35,48 +38,75 @@ class CompanyAccess:
         member = await self.membership(actor, company_id)
         if member is None:
             return frozenset()
-        return ALL_PERMISSIONS if member.owner else member.permissions
+        return ALL_PERMISSIONS if member.owner else perms.split(member.permissions)
 
     async def can(self, actor: User, company_id: int | None, permission: CompanyPermission) -> bool:
         return permission in await self.permissions(actor, company_id)
 
     async def require(self, actor: User, company_id: int | None, permission: CompanyPermission, message: str) -> None:
         if not await self.can(actor, company_id, permission):
+            log.warning("%s sem a permissão %s na empresa %s", actor.email, permission.value, company_id)
             raise ex.Forbidden(message)
 
     async def company_ids_with(self, actor: User, permission: CompanyPermission) -> set[int]:
         """As empresas em que a pessoa é membro com essa permissão (o admin do sistema é tratado à parte)."""
-        return {m.company_id for m in await self.members.find_by_user(actor.id) if m.can(permission)}
+        return {m.company_id for m in await self.members.find_by_user(actor.id) if perms.member_can(m, permission)}
+
+
+@dataclasses.dataclass(frozen=True)
+class CompanyInfo:
+    """A empresa com o que a tela mostra além dos dados dela."""
+
+    company: Company
+    members: int
+    vacancies: int
+    has_photo: bool
 
 
 @dataclasses.dataclass(frozen=True)
 class CompanyView:
-    company: Company
+    info: CompanyInfo
     permissions: frozenset | None  # None: a pessoa não é da empresa
     owner: bool = False
 
 
+@dataclasses.dataclass(frozen=True)
+class MemberView:
+    member: CompanyMember
+    user: User
+    permissions: frozenset
+
+
+@dataclasses.dataclass(frozen=True)
+class InvitationView:
+    invitation: CompanyInvitation
+    company_name: str | None
+    permissions: frozenset
+
+
 class CompanyService:
-    def __init__(self, companies, members, invitations, photos, users, vacancies, notifier, access: CompanyAccess,
-                 indexing=None):
+    def __init__(self, company_aside, company_member_aside, company_invitation_aside, company_photo_aside, user_aside,
+                 vacancy_aside, notifier, access: CompanyAccess, indexing=None):
         self.indexing = indexing  # tira as vagas da empresa do Qdrant quando ela é excluída
-        self.companies, self.members, self.invitations, self.photos = companies, members, invitations, photos
-        self.users, self.vacancies, self.notifier, self.access = users, vacancies, notifier, access
+        self.companies, self.members, self.invitations = company_aside, company_member_aside, company_invitation_aside
+        self.photos, self.users, self.vacancies = company_photo_aside, user_aside, vacancy_aside
+        self.notifier, self.access = notifier, access
 
     # ---- empresa ----
-    async def create(self, actor: User, name, cnpj, niche, description, website, location,
-                     instagram=None) -> Company:
+    async def create(self, actor: User, name, cnpj, niche, description, website, location, instagram=None) -> Company:
         clean = rules.company_name(name)
         digits, niche_ = rules.cnpj(cnpj), rules.niche(niche)
         if await self.companies.exists_by_name(clean):
             raise ex.Conflict("Já existe uma empresa com esse nome.")
         if await self.companies.exists_by_cnpj(digits):
             raise ex.Conflict("Já existe uma empresa com esse CNPJ.")
-        company = await self.companies.save(Company(None, clean, digits, niche_, rules.company_description(description),
-                                                    rules.website(website), rules.location(location), actor.id,
-                                                    instagram=rules.instagram(instagram)))
+        company = await self.companies.save(Company(
+            name=clean, cnpj=digits, niche=niche_, description=rules.company_description(description),
+            website=rules.website(website), location=rules.location(location), instagram=rules.instagram(instagram),
+            created_by=actor.id))
         await self.members.add(company.id, actor.id, True, ALL_PERMISSIONS)
-        return await self.get(company.id)
+        log.info("Empresa criada: %s (id=%s) por %s", company.name, company.id, actor.email)
+        return company
 
     async def search(self, query: str | None = None, niche: str | None = None) -> list[Company]:
         return await self.companies.search(query, niche)
@@ -90,17 +120,26 @@ class CompanyService:
             raise ex.NotFound("Empresa não encontrada.")
         return company
 
+    async def describe(self, company: Company) -> CompanyInfo:
+        return CompanyInfo(company, await self.companies.count_members(company.id),
+                           await self.companies.count_vacancies(company.id), await self.photos.exists(company.id))
+
+    async def describe_all(self, companies: list[Company]) -> list[CompanyInfo]:
+        return [await self.describe(c) for c in companies]
+
     async def view(self, actor: User, company: Company) -> CompanyView:
         member = await self.access.membership(actor, company.id)
-        perms = await self.access.permissions(actor, company.id)
-        return CompanyView(company, perms if (member or actor.is_admin) else None, bool(member and member.owner))
+        granted = await self.access.permissions(actor, company.id)
+        return CompanyView(await self.describe(company), granted if (member or actor.is_admin) else None,
+                           bool(member and member.owner))
 
     async def mine(self, actor: User) -> list[CompanyView]:
         result = []
         for m in await self.members.find_by_user(actor.id):
             company = await self.companies.find_by_id(m.company_id)
             if company is not None:
-                result.append(CompanyView(company, ALL_PERMISSIONS if m.owner else m.permissions, m.owner))
+                result.append(CompanyView(await self.describe(company),
+                                          ALL_PERMISSIONS if m.owner else perms.split(m.permissions), m.owner))
         return result
 
     async def update(self, actor: User, id_: int, name=None, cnpj=None, niche=None, description=None, website=None,
@@ -114,14 +153,19 @@ class CompanyService:
             raise ex.Conflict("Já existe uma empresa com esse nome.")
         if new_cnpj != current.cnpj and await self.companies.exists_by_cnpj(new_cnpj):
             raise ex.Conflict("Já existe uma empresa com esse CNPJ.")
-        updated = dataclasses.replace(
-            current, name=new_name, cnpj=new_cnpj, niche=current.niche if niche is None else rules.niche(niche),
-            description=current.description if description is None else rules.company_description(description),
-            website=current.website if website is None else rules.website(website),
-            location=current.location if location is None else rules.location(location),
-            instagram=current.instagram if instagram is None else rules.instagram(instagram))
-        saved = await self.companies.save(updated)
-        await self._invalidate_vacancies()  # o nome da empresa aparece nas vagas
+        current.name, current.cnpj = new_name, new_cnpj
+        if niche is not None:
+            current.niche = rules.niche(niche)
+        if description is not None:
+            current.description = rules.company_description(description)
+        if website is not None:
+            current.website = rules.website(website)
+        if location is not None:
+            current.location = rules.location(location)
+        if instagram is not None:
+            current.instagram = rules.instagram(instagram)
+        saved = await self.companies.save(current)
+        log.info("Empresa %s atualizada por %s", saved.id, actor.email)
         return saved
 
     async def delete(self, actor: User, id_: int) -> None:
@@ -129,50 +173,53 @@ class CompanyService:
         await self.get(id_)
         member = await self.access.membership(actor, id_)
         if not actor.is_admin and not (member and member.owner):
+            log.warning("%s tentou excluir a empresa %s sem ser a dona", actor.email, id_)
             raise ex.Forbidden("Só a dona da empresa pode excluí-la.")
         vacancy_ids = [v.id for v in await self.vacancies.find_by_company(id_)]
         await self.companies.delete_by_id(id_)
-        await self._invalidate_vacancies()
         if self.indexing is not None:
             for vacancy_id in vacancy_ids:
                 self.indexing.remove(vacancy_id)
+        log.info("Empresa %s excluída por %s (%d vaga(s) junto)", id_, actor.email, len(vacancy_ids))
 
     # ---- logo ----
     async def upload_photo(self, actor: User, id_: int, content: bytes | None) -> None:
-        photo = ProfilePhoto.of(content)
+        data, content_type = validate_photo(content)
         await self.get(id_)
         await self.access.require(actor, id_, P.COMPANY, "Você não pode editar os dados dessa empresa.")
-        await self.photos.save(id_, photo)
+        await self.photos.save(id_, data, content_type)
 
     async def remove_photo(self, actor: User, id_: int) -> None:
         await self.get(id_)
         await self.access.require(actor, id_, P.COMPANY, "Você não pode editar os dados dessa empresa.")
         await self.photos.delete(id_)
 
-    async def photo(self, id_: int) -> ProfilePhoto:
+    async def photo(self, id_: int):
         photo = await self.photos.find(id_)
         if photo is None:
             raise ex.NotFound("Essa empresa não tem foto.")
         return photo
 
     # ---- membros ----
-    async def list_members(self, actor: User, id_: int) -> list[Membership]:
+    async def list_members(self, actor: User, id_: int) -> list[MemberView]:
         await self.get(id_)
         if not actor.is_admin and await self.access.membership(actor, id_) is None:
             raise ex.Forbidden("Só os membros veem a equipe da empresa.")
-        return await self.members.find_by_company(id_)
+        return [MemberView(m, u, ALL_PERMISSIONS if m.owner else perms.split(m.permissions))
+                for m, u in await self.members.find_by_company_with_users(id_)]
 
-    async def set_permissions(self, actor: User, id_: int, user_public_id, raw_permissions) -> Membership:
+    async def set_permissions(self, actor: User, id_: int, user_public_id, raw_permissions) -> CompanyMember:
         await self.get(id_)
-        permissions = CompanyPermission.parse_all(raw_permissions)
+        wanted = perms.parse_all(raw_permissions)
         await self._require_manage_members(actor, id_)
         target = await self._member_by_public_id(id_, user_public_id)
         if target.owner:
             raise ex.Forbidden("As permissões da dona da empresa não podem ser alteradas.")
         if target.user_id == actor.id:
             raise ex.Forbidden("Você não pode alterar as suas próprias permissões.")
-        await self._require_can_grant(actor, id_, permissions - target.permissions)
-        await self.members.set_permissions(id_, target.user_id, permissions)
+        await self._require_can_grant(actor, id_, wanted - perms.split(target.permissions))
+        await self.members.set_permissions(id_, target.user_id, wanted)
+        log.info("%s mudou as permissões do usuário %s na empresa %s", actor.email, target.user_id, id_)
         return await self.members.find(id_, target.user_id)
 
     async def remove_member(self, actor: User, id_: int, user_public_id) -> None:
@@ -184,27 +231,30 @@ class CompanyService:
         if target.user_id != actor.id:
             await self._require_manage_members(actor, id_)
         await self.members.remove(id_, target.user_id)
+        log.info("Membro %s saiu ou foi removido da empresa %s", target.user_id, id_)
 
     # ---- convites ----
-    async def invite(self, actor: User, id_: int, raw_email, raw_permissions) -> Invitation:
+    async def invite(self, actor: User, id_: int, raw_email, raw_permissions) -> CompanyInvitation:
         company = await self.get(id_)
         await self._require_manage_members(actor, id_)
         email = rules.email(raw_email)
-        permissions = CompanyPermission.parse_all(raw_permissions)
-        await self._require_can_grant(actor, id_, permissions)
+        wanted = perms.parse_all(raw_permissions)
+        await self._require_can_grant(actor, id_, wanted)
         invited = await self.users.find_by_email(email)
         if invited is not None and await self.members.find(id_, invited.id) is not None:
             raise ex.Conflict("Essa pessoa já faz parte da empresa.")
-        invitation = await self.invitations.create(id_, email, permissions, actor.id)
+        invitation = await self.invitations.create(id_, email, wanted, actor.id)
+        log.info("%s convidou %s para a empresa %s", actor.email, email, id_)
         if invited is not None:
             await self.notifier.user(invited.id, "Convite para uma empresa",
                                      f"{actor.name} convidou você para fazer parte de {company.name}.", "/empresas")
         return invitation
 
-    async def company_invitations(self, actor: User, id_: int) -> list[Invitation]:
-        await self.get(id_)
+    async def company_invitations(self, actor: User, id_: int) -> list[InvitationView]:
+        company = await self.get(id_)
         await self._require_manage_members(actor, id_)
-        return await self.invitations.find_by_company(id_)
+        return [InvitationView(i, company.name, perms.split(i.permissions))
+                for i in await self.invitations.find_by_company(id_)]
 
     async def cancel_invitation(self, actor: User, id_: int, invitation_id: int) -> None:
         await self.get(id_)
@@ -214,34 +264,37 @@ class CompanyService:
             raise ex.NotFound("Convite não encontrado.")
         await self.invitations.delete(invitation_id)
 
-    async def my_invitations(self, actor: User) -> list[Invitation]:
-        return await self.invitations.find_by_email(actor.email)
+    async def my_invitations(self, actor: User) -> list[InvitationView]:
+        return [InvitationView(i, name, perms.split(i.permissions))
+                for i, name in await self.invitations.find_by_email_with_company(actor.email)]
 
     async def accept(self, actor: User, invitation_id: int) -> Company:
         invitation = await self._my_invitation(actor, invitation_id)
         if await self.members.find(invitation.company_id, actor.id) is None:
             await self.members.add(invitation.company_id, actor.id, False, invitation.permissions)
         await self.invitations.delete(invitation_id)
+        company = await self.get(invitation.company_id)
+        log.info("%s aceitou o convite da empresa %s", actor.email, company.id)
         if invitation.invited_by is not None:
             await self.notifier.user(invitation.invited_by, "Convite aceito",
-                                     f"{actor.name} entrou em {invitation.company_name}.",
-                                     f"/empresas/{invitation.company_id}")
-        return await self.get(invitation.company_id)
+                                     f"{actor.name} entrou em {company.name}.", f"/empresas/{company.id}")
+        return company
 
     async def decline(self, actor: User, invitation_id: int) -> None:
         await self._my_invitation(actor, invitation_id)
         await self.invitations.delete(invitation_id)
+        log.info("%s recusou o convite %s", actor.email, invitation_id)
 
     # ---- internos ----
-    async def _my_invitation(self, actor: User, invitation_id: int) -> Invitation:
+    async def _my_invitation(self, actor: User, invitation_id: int) -> CompanyInvitation:
         invitation = await self.invitations.find_by_id(invitation_id)
         if invitation is None or invitation.email != actor.email:
             raise ex.NotFound("Convite não encontrado.")  # o convite de outra pessoa nem aparece
         return invitation
 
-    async def _member_by_public_id(self, company_id: int, public_id) -> Membership:
-        for m in await self.members.find_by_company(company_id):
-            if m.user_public_id == public_id:
+    async def _member_by_public_id(self, company_id: int, public_id) -> CompanyMember:
+        for m, user in await self.members.find_by_company_with_users(company_id):
+            if user.public_id == public_id:
                 return m
         raise ex.NotFound("Essa pessoa não é membro da empresa.")
 
@@ -255,8 +308,3 @@ class CompanyService:
         if extra:
             names = ", ".join(sorted(p.value for p in extra))
             raise ex.Forbidden(f"Você não pode conceder permissões que não tem: {names}.")
-
-    async def _invalidate_vacancies(self) -> None:
-        evict = getattr(self.vacancies, "invalidate", None)
-        if evict is not None:
-            await evict()

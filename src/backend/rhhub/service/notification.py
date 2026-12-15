@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
 
-from rhhub.domain.models import Notification, User
+from logs import log as _log
+from repository.database.models import Notification
 
-log = logging.getLogger(__name__)
+log = _log.getChild("service.notification")
 LIST_LIMIT = 30
 
 
@@ -18,24 +18,24 @@ class Inbox:
 
 
 class NotificationService:
-    def __init__(self, notifications, users):
-        self.notifications, self.users = notifications, users
+    def __init__(self, notification_aside, user_aside):
+        self.notifications, self.users = notification_aside, user_aside
 
-    async def inbox(self, actor: User) -> Inbox:
+    async def inbox(self, actor) -> Inbox:
         return Inbox(await self.notifications.find_by_user(actor.id, LIST_LIMIT),
                      await self.notifications.count_unread(actor.id))
 
-    async def mark_read(self, actor: User, id_: int) -> bool:
-        """Falso se o aviso não existe ou é de outro usuário (a rota responde 404 nos dois casos)."""
+    async def mark_read(self, actor, id_: int) -> bool:
+        """Levanta NotFound se o aviso não existe ou é de outro usuário (a rota responde 404 nos dois casos)."""
         return await self.notifications.mark_read(id_, actor.id)
 
-    async def mark_all_read(self, actor: User) -> None:
+    async def mark_all_read(self, actor) -> None:
         await self.notifications.mark_all_read(actor.id)
 
     async def user(self, user_id: int, title: str, message: str, link: str | None) -> None:
         try:
-            await self.notifications.create(Notification(None, user_id, title, message, link, False))
-        except Exception as e:  # noqa: BLE001
+            await self.notifications.create(Notification(user_id=user_id, title=title, message=message, link=link))
+        except Exception as e:  # noqa: BLE001 - avisar é um extra
             log.warning("Aviso para o usuário %s não gravado: %r", user_id, e)
 
     async def admins(self, title: str, message: str, link: str | None) -> None:

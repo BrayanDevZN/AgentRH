@@ -6,8 +6,14 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 
-from rhhub.domain import exceptions as ex
-from rhhub.domain.models import CompanyPermission, SavedResume, User, Vacancy
+import exceptions as ex
+from logs import log as _log
+from repository.database.models import SavedResume, User, Vacancy
+
+from .company import CompanyAccess
+from .permissions import CompanyPermission
+
+log = _log.getChild("service.candidate_search")
 
 RESULTS = 20
 MIN_SCORE = 0.2
@@ -36,9 +42,12 @@ def vacancy_text(v: Vacancy) -> str:
 
 
 class CandidateSearchService:
-    def __init__(self, store, saved, users, vacancies, resumes, invites, access, extractor):
-        self.store, self.saved, self.users, self.vacancies = store, saved, users, vacancies
-        self.resumes, self.invites, self.access, self.extractor = resumes, invites, access, extractor
+    def __init__(self, resume_vector_store, saved_resume_aside, user_aside, vacancy_aside, resume_aside,
+                 vacancy_invitation_aside, access: CompanyAccess, extractor):
+        self.store, self.saved, self.users, self.vacancies = (resume_vector_store, saved_resume_aside, user_aside,
+                                                              vacancy_aside)
+        self.resumes, self.invites, self.access, self.extractor = (resume_aside, vacancy_invitation_aside, access,
+                                                                   extractor)
 
     async def search(self, actor: User, vacancy_id: int) -> list[CandidateHit]:
         vacancy = await self.vacancies.find_by_id(vacancy_id)
@@ -61,11 +70,14 @@ class CandidateSearchService:
                 user = await self.users.find_by_id(item.user_id)
                 names[item.user_id] = user.name if user else None
             found.append(CandidateHit(item, names[item.user_id], hit["score"], invited.get(item.user_id)))
+        log.info("Busca de candidatos da vaga %s por %s: %d resultado(s)", vacancy_id, actor.email,
+                 min(len(found), RESULTS))
         return found[:RESULTS]
 
     async def _require_reviewer(self, actor: User) -> None:
         if actor.is_admin or await self.access.company_ids_with(actor, CompanyPermission.RESUMES):
             return
+        log.warning("%s tentou ver currículos sem permissão", actor.email)
         raise ex.Forbidden("Você não tem permissão para ver currículos.")
 
     async def _find(self, actor: User, saved_resume_id: int) -> SavedResume:
@@ -80,15 +92,16 @@ class CandidateSearchService:
         file = await self.saved.find_file(saved_resume_id)
         user = await self.users.find_by_id(saved.user_id)
         content = ""
-        type_ = self.extractor.detect(file.content) if file else None
+        type_ = self.extractor.detect(file[0]) if file else None
         if type_ is not None:
             try:
-                content = await asyncio.to_thread(self.extractor.extract, file.content, type_)
+                content = await asyncio.to_thread(self.extractor.extract, file[0], type_)
             except ex.Unprocessable:
                 content = ""
         return CandidateDetail(saved, user.name if user else None, content.strip())
 
-    async def file(self, actor: User, saved_resume_id: int):
+    async def file(self, actor: User, saved_resume_id: int) -> tuple[bytes, str, str]:
+        """(conteúdo, nome do arquivo, content type)."""
         await self._find(actor, saved_resume_id)
         file = await self.saved.find_file(saved_resume_id)
         if file is None:

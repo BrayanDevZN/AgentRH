@@ -2,25 +2,27 @@
 
 from __future__ import annotations
 
-import logging
+from logs import log as _log
 
-from rhhub.domain.models import ProfilePhoto, Vacancy
-
-log = logging.getLogger(__name__)
+log = _log.getChild("service.brand")
 
 
 class VacancyBrand:
-    def __init__(self, vacancy_photos, company_photos):
-        self.vacancy_photos, self.company_photos = vacancy_photos, company_photos
+    def __init__(self, company_aside, vacancy_photo_aside, company_photo_aside):
+        self.companies, self.vacancy_photos, self.company_photos = company_aside, vacancy_photo_aside, company_photo_aside
 
-    async def of(self, vacancy: Vacancy) -> tuple[str | None, ProfilePhoto | None]:
-        """A imagem é um extra: se não puder ser lida, o e-mail sai sem ela."""
-        image = None
+    async def of(self, vacancy) -> tuple[str | None, tuple[bytes, str] | None]:
+        """(nome da empresa, (imagem, content type)). A imagem é um extra: se não puder ser lida, o e-mail sai sem."""
+        company_name, image = None, None
         try:
-            if vacancy.has_photo and vacancy.id is not None:
-                image = await self.vacancy_photos.find(vacancy.id)
-            if image is None and vacancy.company_id is not None:
-                image = await self.company_photos.find(vacancy.company_id)
-        except Exception as e:  # noqa: BLE001
-            log.warning("Vaga %s: imagem do e-mail não carregada: %r", vacancy.id, e)
-        return vacancy.company_name, image
+            if vacancy.company_id is not None:
+                company = await self.companies.find_by_id(vacancy.company_id)
+                company_name = company.name if company else None
+            photo = await self.vacancy_photos.find(vacancy.id) if vacancy.id is not None else None
+            if photo is None and vacancy.company_id is not None:
+                photo = await self.company_photos.find(vacancy.company_id)
+            if photo is not None:
+                image = (photo.content, photo.content_type)
+        except Exception as e:  # noqa: BLE001 - nunca derruba o envio do e-mail
+            log.warning("Vaga %s: marca do e-mail não carregada: %r", vacancy.id, e)
+        return company_name, image

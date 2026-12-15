@@ -3,25 +3,49 @@ vaga (ou ser admin do sistema); vaga nova sempre pertence a uma empresa. Só a d
 
 from __future__ import annotations
 
-import dataclasses
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from rhhub.domain import exceptions as ex
-from rhhub.domain import rules, stages as stages_mod
-from rhhub.domain.models import CompanyPermission, ProfilePhoto, User, Vacancy
+import exceptions as ex
+from logs import log as _log
+from repository.database.models import User, Vacancy
+
+from . import rules
+from . import stages as stages_mod
+from .company import CompanyAccess
+from .permissions import CompanyPermission
+from .photo import validate_photo
+
+log = _log.getChild("service.vacancy")
+
+
+@dataclass(frozen=True)
+class VacancyView:
+    """A vaga com o que a tela mostra além dos dados dela."""
+
+    vacancy: Vacancy
+    stages: tuple[str, ...]
+    company_name: str | None
+    has_photo: bool
+    applicants: int
 
 
 class VacancyService:
-    def __init__(self, vacancies, photos, policy, resumes, access, companies,
+    def __init__(self, vacancy_aside, vacancy_photo_aside, policy, resume_aside, access: CompanyAccess, company_aside,
                  clock=lambda: datetime.now(timezone.utc), indexing=None):
         self.indexing = indexing  # avisa o Qdrant (em segundo plano) quando a vaga muda
-        self.vacancies, self.photos, self.policy, self.resumes, self.clock = vacancies, photos, policy, resumes, clock
-        self.access, self.companies = access, companies
+        self.vacancies, self.photos, self.policy, self.resumes = vacancy_aside, vacancy_photo_aside, policy, resume_aside
+        self.clock, self.access, self.companies = clock, access, company_aside
 
-    async def list(self, company_id: int | None = None) -> list[Vacancy]:
-        if company_id is not None:
-            return await self.vacancies.find_by_company(company_id)
-        return await self.vacancies.find_all()
+    async def view(self, vacancy: Vacancy) -> VacancyView:
+        company = await self.companies.find_by_id(vacancy.company_id) if vacancy.company_id is not None else None
+        return VacancyView(vacancy, stages_mod.parse(vacancy.stages), company.name if company else None,
+                           await self.photos.exists(vacancy.id), await self.vacancies.count_applicants(vacancy.id))
+
+    async def list(self, company_id: int | None = None) -> list[VacancyView]:
+        found = (await self.vacancies.find_by_company(company_id) if company_id is not None
+                 else await self.vacancies.find_all())
+        return [await self.view(v) for v in found]
 
     async def _authorize(self, actor: User, vacancy: Vacancy) -> None:
         """Vaga de empresa: precisa da permissão `vacancies` nela. Vaga antiga, sem empresa: só admin do sistema."""
@@ -31,11 +55,14 @@ class VacancyService:
             await self.access.require(actor, vacancy.company_id, CompanyPermission.VACANCIES,
                                       "Você não pode gerenciar as vagas dessa empresa.")
 
-    async def get(self, id_: int) -> Vacancy:
+    async def find(self, id_: int) -> Vacancy:
         vacancy = await self.vacancies.find_by_id(id_)
         if vacancy is None:
             raise ex.NotFound("Vaga não encontrada.")
         return vacancy
+
+    async def get(self, id_: int) -> VacancyView:
+        return await self.view(await self.find(id_))
 
     async def create(self, actor: User, company_id, name, description, requirements, responsibilities, stages=None,
                      expires_at=None) -> Vacancy:
@@ -55,8 +82,10 @@ class VacancyService:
         expiration = self._parse_expiration(expires_at)
         if await self.vacancies.exists_by_name(clean_name, company_id):
             raise _name_taken()
-        saved = await self.vacancies.save(Vacancy(None, clean_name, description, requirements, responsibilities,
-                                                  actor.id, None, False, normalized, expiration, 0, company_id))
+        saved = await self.vacancies.save(Vacancy(
+            name=clean_name, description=description, requirements=requirements, responsibilities=responsibilities,
+            stages=stages_mod.join(normalized), expires_at=expiration, created_by=actor.id, company_id=company_id))
+        log.info("Vaga criada: %s (id=%s) por %s", saved.name, saved.id, actor.email)
         self._index(saved.id)
         return saved
 
@@ -67,26 +96,25 @@ class VacancyService:
         new_name = None if name is None else rules.vacancy_name(name)
         new_description = None if description is None else rules.vacancy_description(description)
         new_stages = None if stages is None else stages_mod.normalize(stages)
-        current = await self.get(id_)
+        current = await self.find(id_)
         await self._authorize(actor, current)
-        if expires_at is None:
-            expiration = current.expires_at
-        else:
-            expiration = None if not str(expires_at).strip() else self._parse_expiration(expires_at)
-        final_name = current.name if new_name is None else new_name
-        updated = dataclasses.replace(
-            current, name=final_name,
-            description=current.description if new_description is None else new_description,
-            requirements=current.requirements if requirements is None
-            else rules.optional_text(requirements, "Os requisitos podem ter"),
-            responsibilities=current.responsibilities if responsibilities is None
-            else rules.optional_text(responsibilities, "As responsabilidades podem ter"),
-            stages=current.stages if new_stages is None else new_stages, expires_at=expiration)
-        if final_name != current.name and await self.vacancies.exists_by_name(final_name, current.company_id):
-            raise _name_taken()
+        if expires_at is not None:
+            current.expires_at = None if not str(expires_at).strip() else self._parse_expiration(expires_at)
+        if new_name is not None and new_name != current.name:
+            if await self.vacancies.exists_by_name(new_name, current.company_id):
+                raise _name_taken()
+            current.name = new_name
+        if new_description is not None:
+            current.description = new_description
+        if requirements is not None:
+            current.requirements = rules.optional_text(requirements, "Os requisitos podem ter")
+        if responsibilities is not None:
+            current.responsibilities = rules.optional_text(responsibilities, "As responsabilidades podem ter")
         if new_stages is not None:
             await self._stages_in_use(id_, new_stages)
-        saved = await self.vacancies.save(updated)
+            current.stages = stages_mod.join(new_stages)
+        saved = await self.vacancies.save(current)
+        log.info("Vaga %s atualizada por %s", saved.id, actor.email)
         self._index(saved.id)
         return saved
 
@@ -115,34 +143,27 @@ class VacancyService:
 
     async def delete(self, actor: User, id_: int) -> None:
         """Apaga também as candidaturas e a foto da vaga (cascata no banco)."""
-        await self._authorize(actor, await self.get(id_))
+        await self._authorize(actor, await self.find(id_))
         await self.vacancies.delete_by_id(id_)
         if self.indexing is not None:
             self.indexing.remove(id_)
+        log.info("Vaga %s excluída por %s", id_, actor.email)
 
     # ---- foto ----
     async def upload_photo(self, actor: User, id_: int, content: bytes | None) -> None:
-        photo = ProfilePhoto.of(content)
-        await self._authorize(actor, await self.get(id_))
-        await self.photos.save(id_, photo)
-        await self._invalidate()
+        data, content_type = validate_photo(content)
+        await self._authorize(actor, await self.find(id_))
+        await self.photos.save(id_, data, content_type)
 
     async def remove_photo(self, actor: User, id_: int) -> None:
-        await self._authorize(actor, await self.get(id_))
+        await self._authorize(actor, await self.find(id_))
         await self.photos.delete(id_)
-        await self._invalidate()
 
-    async def photo(self, id_: int) -> ProfilePhoto:
+    async def photo(self, id_: int):
         photo = await self.photos.find(id_)
         if photo is None:
             raise ex.NotFound("Essa vaga não tem foto.")
         return photo
-
-    async def _invalidate(self) -> None:
-        """has_photo mora no cache das vagas: trocar a foto precisa apagá-lo."""
-        evict = getattr(self.vacancies, "invalidate", None)
-        if evict is not None:
-            await evict()
 
 
 def _name_taken() -> ex.Conflict:

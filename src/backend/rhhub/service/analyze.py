@@ -10,15 +10,19 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 
-from rhhub.domain import exceptions as ex
-from rhhub.domain.analysis import AnalysisResult
-from rhhub.domain.models import EmailMessage, ResumeStatus, User, Vacancy
+import exceptions as ex
+from logs import log as _log
+from repository.database.models import ResumeStatus, User, Vacancy
+from utils.sender import EmailMessage
 
-log = logging.getLogger(__name__)
+from .analysis import AnalysisResult
+
+log = _log.getChild("service.analyze")
+
 MAX_RESUME_CHARS = 20_000
 MAX_FORMAT_ATTEMPTS = 3  # respostas fora do formato: a IA é chamada de novo (com o erro) até acertar ou esgotar
+PROMPTS = ("resume_analysis",)
 
 
 def build_input(vacancy: Vacancy, user: User, resume_text: str) -> str:
@@ -31,10 +35,10 @@ def build_input(vacancy: Vacancy, user: User, resume_text: str) -> str:
 
 
 class AnalyzeResumeService:
-    def __init__(self, resumes, vacancies, users, extractor, ai, email_publisher, prompt: str, notifier,
-                 composer=None, brand=None):
-        self.resumes, self.vacancies, self.users, self.extractor = resumes, vacancies, users, extractor
-        self.ai, self.emails, self.prompt, self.notifier = ai, email_publisher, prompt, notifier
+    def __init__(self, resume_aside, vacancy_aside, user_aside, extractor, agent, email_publisher, notifier,
+                 composer=None, brand=None, prompts: tuple[str, ...] = PROMPTS):
+        self.resumes, self.vacancies, self.users, self.extractor = resume_aside, vacancy_aside, user_aside, extractor
+        self.agent, self.emails, self.notifier, self.prompts = agent, email_publisher, notifier, prompts
         self.composer, self.brand = composer, brand
 
     async def execute(self, resume_id: int) -> None:
@@ -51,7 +55,7 @@ class AnalyzeResumeService:
         if vacancy is None or user is None or file is None:
             log.warning("Candidatura %s perdeu a vaga, o usuário ou o arquivo: análise ignorada", resume.id)
             return
-        text = await asyncio.to_thread(self._resume_text, file.content, resume.id)
+        text = await asyncio.to_thread(self._resume_text, file[0], resume.id)
         result = await self._generate(resume.id, build_input(vacancy, user, text))
         await self._save(resume, user, vacancy, result)
 
@@ -61,7 +65,7 @@ class AnalyzeResumeService:
         repetição e DLQ."""
         feedback, error = "", None
         for attempt in range(1, MAX_FORMAT_ATTEMPTS + 1):
-            raw = await self.ai.complete(self.prompt, base_input + feedback)
+            raw = await self.agent.respond(base_input + feedback, prompts=self.prompts)
             try:
                 return AnalysisResult.parse(raw)
             except ex.Unprocessable as e:
@@ -108,7 +112,7 @@ class AnalyzeResumeService:
             return "[O arquivo enviado não pôde ser identificado como PDF ou DOCX.]"
         try:
             text = self.extractor.extract(file, type_)
-        except ex.Unprocessable as e:
+        except ex.AppException as e:
             log.warning("Candidatura %s: arquivo ilegível (%s)", resume_id, e.message)
             return "[O arquivo enviado está corrompido e não pôde ser lido.]"
         if not text or not text.strip():
@@ -117,7 +121,7 @@ class AnalyzeResumeService:
 
 
 class DeliverEmailService:
-    """Junta a fila de e-mails com o envio: o consumer entrega a mensagem e o EmailSender manda."""
+    """Junta a fila de e-mails com o envio: o consumer entrega a mensagem e o sender manda."""
 
     def __init__(self, sender):
         self.sender = sender
