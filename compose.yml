@@ -1,7 +1,4 @@
-# RhHub completo e local em um comando: Postgres, Redis, Kafka, API, consumer e front.
-#   usa o .env da raiz; o que faltar nele tem um valor padrão local
-#   docker compose up --build
-# Front em http://localhost:9000 ; a API fica atrás do nginx do front, em /api (mesmo domínio, por causa dos cookies).
+
 name: rhhub
 
 x-backend-env: &backend-env
