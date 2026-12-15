@@ -1,0 +1,16 @@
+# Consumer do RhHub: lê o Kafka (análise de currículo e envio de e-mail por yagmail) e reenfileira pending.
+# Uso: docker build -f Dockerfile.Consumer -t rhhub-consumer .
+#      docker run --env-file src/backend/.env rhhub-consumer
+FROM python:3.14-slim
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+COPY src/backend/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY src/backend/rhhub ./rhhub
+COPY src/backend/resources ./resources
+RUN useradd --system --uid 1001 rhhub && mkdir -p /app/data && chown rhhub /app/data
+USER rhhub
+# Variáveis lidas: DATABASE_URL, REDIS_*, KAFKA_URL, KAFKA_API_KEY, groq_key/open_ai_key, email_user/password_user,
+# JWT_SECRET, ADMIN_EMAIL, ADMIN_PASSWORD, FRONTEND_URL, COOKIE_SECURE, COOKIE_SAMESITE e GOOGLE_*.
+
+CMD ["python", "-m", "rhhub.consumer"]

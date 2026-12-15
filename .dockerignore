@@ -1,3 +1,9 @@
+**/node_modules
+**/dist
+.git
+AgentRH/
+__pycache__/
 .venv/
-**/.env
-**/__pycache__/
+.pytest_cache/
+tests
+src/backend/data

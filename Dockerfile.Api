@@ -1,0 +1,19 @@
+# API do RhHub (FastAPI): rotas /api, login, vagas e candidaturas.
+# A API só publica nas filas; quem lê é o serviço consumer (Dockerfile.Consumer).
+# Uso: docker build -f Dockerfile.Api -t rhhub-api .
+#      docker run --env-file src/backend/.env rhhub-api
+FROM python:3.14-slim
+WORKDIR /app
+# curl só para o healthcheck do docker-compose
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+COPY src/backend/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY src/backend/rhhub ./rhhub
+COPY src/backend/resources ./resources
+RUN useradd --system --uid 1001 rhhub && mkdir -p /app/data && chown rhhub /app/data
+USER rhhub
+# Variáveis lidas: DATABASE_URL, REDIS_*, KAFKA_URL, KAFKA_API_KEY, groq_key/open_ai_key, email_user/password_user,
+# JWT_SECRET, ADMIN_EMAIL, ADMIN_PASSWORD, FRONTEND_URL, COOKIE_SECURE, COOKIE_SAMESITE e GOOGLE_*.
+ENV KAFKA_CONSUMERS_ENABLED=false
+EXPOSE 8080
+CMD ["sh", "-c", "uvicorn rhhub.main:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips=*"]

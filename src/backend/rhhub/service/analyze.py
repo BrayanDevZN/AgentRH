@@ -1,0 +1,98 @@
+"""Análise de uma candidatura: lê o currículo, pergunta à IA, grava o resultado e pede o e-mail.
+
+- Candidatura que não existe mais ou que já não está pending é ignorada (idempotência).
+- Arquivo ilegível não derruba o job: a IA recebe um aviso e recusa, como o prompt manda.
+- Resposta da IA fora do formato falha com Unprocessable: a candidatura continua pendente e o job é repetido (e, no
+  fim, vai para a DLQ).
+- O resultado é gravado antes de pedir o e-mail. Se o pedido do e-mail falhar, o resultado volta a pending.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from rhhub.domain import exceptions as ex
+from rhhub.domain.analysis import AnalysisResult
+from rhhub.domain.models import EmailMessage, ResumeStatus, User, Vacancy
+
+log = logging.getLogger(__name__)
+MAX_RESUME_CHARS = 20_000
+
+
+def build_input(vacancy: Vacancy, user: User, resume_text: str) -> str:
+    job = f"JOB_DESCRIPTION:\nTitle: {vacancy.name}\n{vacancy.description}"
+    if vacancy.requirements is not None:
+        job += f"\n\nREQUIREMENTS:\n{vacancy.requirements}"
+    if vacancy.responsibilities is not None:
+        job += f"\n\nRESPONSIBILITIES:\n{vacancy.responsibilities}"
+    return f"{job}\n\nCANDIDATE_NAME: {user.name}\n\nCANDIDATE_RESUME:\n{resume_text}"
+
+
+class AnalyzeResumeService:
+    def __init__(self, resumes, vacancies, users, extractor, ai, email_publisher, prompt: str, notifier):
+        self.resumes, self.vacancies, self.users, self.extractor = resumes, vacancies, users, extractor
+        self.ai, self.emails, self.prompt, self.notifier = ai, email_publisher, prompt, notifier
+
+    async def execute(self, resume_id: int) -> None:
+        resume = await self.resumes.find_by_id(resume_id)
+        if resume is None:
+            log.warning("Candidatura %s não existe mais: nada a analisar", resume_id)
+            return
+        if resume.status != ResumeStatus.PENDING:
+            log.info("Candidatura %s já está %s: análise ignorada", resume_id, resume.status.value)
+            return
+        vacancy = await self.vacancies.find_by_id(resume.vacancy_id)
+        user = await self.users.find_by_id(resume.user_id)
+        file = await self.resumes.find_file(resume.id)
+        if vacancy is None or user is None or file is None:
+            log.warning("Candidatura %s perdeu a vaga, o usuário ou o arquivo: análise ignorada", resume.id)
+            return
+        text = await asyncio.to_thread(self._resume_text, file.content, resume.id)
+        result = AnalysisResult.parse(await self.ai.complete(self.prompt, build_input(vacancy, user, text)))
+        await self._save(resume, user, vacancy, result)
+
+    async def _save(self, resume, user: User, vacancy: Vacancy, result: AnalysisResult) -> None:
+        log.info("Candidatura %s analisada: %s", resume.id, result.decision.value)
+        await self.resumes.update_result(resume.id, result.decision, result.reason())
+        try:
+            await self.emails.publish(resume.id, EmailMessage.html(user.email, result.subject, result.html))
+        except Exception:
+            log.exception("Candidatura %s: e-mail não enfileirado, voltando para pending", resume.id)
+            try:
+                await self.resumes.update_result(resume.id, ResumeStatus.PENDING, None)
+            except Exception:  # noqa: BLE001
+                log.exception("Candidatura %s: não foi possível voltar para pending", resume.id)
+            raise
+        if result.decision == ResumeStatus.APROVED:
+            await self.notifier.user(user.id, "Aprovado na triagem",
+                                     f"Seu currículo para {vacancy.name} foi aprovado. Acompanhe as próximas etapas.",
+                                     "/candidaturas")
+        else:
+            await self.notifier.user(user.id, "Resultado da triagem",
+                                     f"A análise do seu currículo para {vacancy.name} foi concluída. Veja o resultado.",
+                                     "/candidaturas")
+
+    def _resume_text(self, file: bytes, resume_id: int) -> str:
+        """Texto do currículo, ou um aviso quando não dá para ler: a IA recebe o aviso e recusa."""
+        type_ = self.extractor.detect(file)
+        if type_ is None:
+            return "[O arquivo enviado não pôde ser identificado como PDF ou DOCX.]"
+        try:
+            text = self.extractor.extract(file, type_)
+        except ex.Unprocessable as e:
+            log.warning("Candidatura %s: arquivo ilegível (%s)", resume_id, e.message)
+            return "[O arquivo enviado está corrompido e não pôde ser lido.]"
+        if not text or not text.strip():
+            return "[O documento não contém texto legível.]"
+        return text if len(text) <= MAX_RESUME_CHARS else text[:MAX_RESUME_CHARS] + "\n[texto truncado por tamanho]"
+
+
+class DeliverEmailService:
+    """Junta a fila de e-mails com o envio: o consumer entrega a mensagem e o EmailSender manda."""
+
+    def __init__(self, sender):
+        self.sender = sender
+
+    async def execute(self, message: EmailMessage) -> None:
+        await self.sender.send(message)

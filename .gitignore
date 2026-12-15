@@ -1,0 +1,9 @@
+.env
+AgentRH/
+project-anatomy.zip
+
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+src/backend/data/
