@@ -7,10 +7,6 @@ Publique vagas, receba candidaturas, acompanhe cada etapa do processo seletivo e
 
 [![CI](https://img.shields.io/github/actions/workflow/status/BrayanDevZN/AgentRH/ci.yml?branch=main&style=for-the-badge&label=CI&logo=githubactions&logoColor=white&labelColor=2088FF)](https://github.com/BrayanDevZN/AgentRH/actions/workflows/ci.yml)
 ![Último commit](https://img.shields.io/github/last-commit/BrayanDevZN/AgentRH?style=for-the-badge&logo=git&logoColor=white&labelColor=F05032&color=F05032)
-![Testes](https://img.shields.io/badge/TESTES-120-2EA44F?style=for-the-badge&labelColor=2EA44F&logo=pytest&logoColor=white)
-![Unit](https://img.shields.io/badge/UNIT-39-2EA44F?style=for-the-badge&labelColor=2EA44F&logo=pytest&logoColor=white)
-![Integration](https://img.shields.io/badge/INTEGRATION-38-1F6FEB?style=for-the-badge&labelColor=1F6FEB&logo=pytest&logoColor=white)
-![Functional](https://img.shields.io/badge/FUNCTIONAL-43-8957E5?style=for-the-badge&labelColor=8957E5&logo=pytest&logoColor=white)
 
 ![Python](https://img.shields.io/badge/PYTHON-3.14-3776AB?style=for-the-badge&labelColor=3776AB&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FASTAPI-ASYNC-009688?style=for-the-badge&labelColor=009688&logo=fastapi&logoColor=white)
@@ -81,8 +77,10 @@ flowchart LR
     N -->|/api · /oauth2| API[API<br/>FastAPI]
     API --> PG[(PostgreSQL)]
     API --> R[(Redis<br/>cache · códigos · refresh · rate limit)]
-    API -->|resume.analysis · email.send · vacancy.vector| K{{Kafka}}
-    K --> C[Consumers<br/>análise e e-mail]
+    API -->|resume.analysis · email.send · vacancy.vector · resume.vector| K{{Kafka}}
+    API --> Q[(Qdrant<br/>vagas e currículos)]
+    K --> C[Consumers<br/>análise, e-mail e índices]
+    C --> Q
     C --> PG
     C -->|prompt + currículo| LC[LangChain<br/>ChatOpenAI]
     LC --> IA[[LLM<br/>OpenAI · Groq · Ollama · qualquer base URL]]
@@ -127,58 +125,72 @@ Se o Kafka estiver fora na hora do envio, a candidatura continua `pending` e o `
 
 ```mermaid
 flowchart TB
-    subgraph application [application/web: entrega as rotas]
-        CT[Rotas · filtros · CORS · erros padronizados]
+    subgraph app [app: entrega as rotas]
+        AP[Rotas · Depends · middleware · handlers de erro · container]
     end
     subgraph service [service: casos de uso]
-        SV[Auth · Users · Vacancy · Resume · Stages · Notifications · Analyze]
+        SV[Auth · Users · Companies · Vacancies · Resumes · Stages · Invites · Search · Analyze]
     end
-    subgraph domain [domain: regras de negócio]
-        DM[Modelos · Rules · JWT · AccessPolicy · Stages]
+    subgraph repository [repository: dados]
+        AS[aside: cache-aside]
+        OP[database/operations: ORM async]
+        CA[cache: Redis]
+        VE[vector: Qdrant]
     end
-    subgraph infra [infra: implementa o acesso ao mundo externo]
-        IF[Banco · Redis · Kafka · LLM · E-mail · Google · Security]
+    subgraph edges [bordas]
+        PR[producer / topics / consumers: Kafka]
+        UT[utils: e-mail · Google · documentos · embeddings]
+        AG[agent: LangChain]
     end
-    CT --> SV --> DM
-    SV -. contratos .-> IF
+    AP --> SV
+    SV --> AS --> OP
+    AS --> CA
+    SV --> VE
+    SV --> PR
+    SV --> UT
+    SV --> AG
 ```
 
-| Camada | Responsabilidade |
+| Pasta | Responsabilidade |
 |---|---|
-| `domain` | Regras que não dependem de nada externo: modelos (`Vacancy`, `Resume`, `User`…), validações (`rules`), etapas (`stages`), JWT e política de acesso. Não conhece banco, rede nem FastAPI |
-| `service` | Orquestra o domínio e os adaptadores para cumprir cada caso de uso |
-| `application/web` | Rotas REST sob `/api`, filtros (autenticação, rate limit, cabeçalhos), CORS e erros no formato `{status, error, message, path}` |
-| `infra` | Repositórios SQL, Redis, Kafka, provedor de IA, e-mail (yagmail), Google OAuth e segurança |
-| `container.py` | Monta todas as dependências em um lugar só, com pontos de troca para os testes |
+| `app` | Rotas REST sob `/api`, dependências (`Depends`: usuário logado, cookies, container), filtros (autenticação, rate limit, cabeçalhos de segurança, CORS), erros no formato `{status, error, message, path}` e o `container.py`, que monta tudo |
+| `service` | Os casos de uso e as regras de negócio (`rules`, `stages`, `permissions`). Acessam os dados **só pelo `aside`** |
+| `repository` | `database` (models, operations e migração em ORM async), `aside` (cache-aside), `cache` (Redis) e `vector` (Qdrant) |
+| `auth` | BCrypt, JWT, códigos de verificação e política de acesso |
+| `config` | `settings.py` (lê as variáveis de ambiente) e os templates de e-mail em HTML |
+| `agent` | Prompts da IA (`prompts/*.md`) e o cliente LangChain (`response.py`) |
+| `utils` | Envio de e-mail (yagmail), leitura de PDF e DOCX, cliente do Google e embeddings/reranking |
+| `topics` · `producer` · `consumers` | Kafka: criação dos tópicos, publicação das mensagens e consumo com retry e DLQ |
+| `exceptions.py` · `logs.py` | Exceções com status HTTP (`AppException` e filhas) e o log colorido, também gravado em arquivo |
 
-O fluxo de uma requisição é `application` → `service` → `domain` + `infra`. Isso permite testar os serviços com peças em memória e trocar uma implementação (por exemplo, o provedor de IA) sem mexer nas regras.
+O fluxo de uma requisição é `app` → `service` → `repository` (`aside` → `operations` → banco). Cada operação do banco registra seu início e fim no log e levanta o erro certo quando falha.
 
 ### Decisões de projeto
 
 - **Assíncrono de ponta a ponta.** FastAPI, SQLAlchemy async, asyncpg, redis.asyncio e aiokafka: nenhum acesso a I/O bloqueia o servidor. O BCrypt e o envio SMTP do yagmail (CPU e rede síncronas) rodam em threads separadas.
 - **Análise assíncrona.** Kafka desacopla o envio da análise e do e-mail; há reenfileiramento de pendentes e DLQ.
-- **Vagas no Qdrant.** Criar, editar ou excluir uma vaga (ou uma empresa) publica um evento em `vacancy.vector`; o consumer gera o embedding de *nome + descrição* e grava o ponto (payload com `vacancy_id`, `name` e `description`) ou o apaga pelo `vacancy_id`. Ao subir, o consumer acerta o Qdrant com o banco, o que também indexa as vagas que já existiam.
-- **Banco duplo.** PostgreSQL em produção e SQLite para rodar sem infraestrutura; as tabelas são criadas na subida e **colunas novas são migradas automaticamente** em bancos já existentes.
+- **Vagas e currículos no Qdrant.** Criar, editar ou excluir uma vaga (ou uma empresa) publica um evento em `vacancy.vector`, e salvar ou apagar um currículo publica em `resume.vector`; o consumer gera o embedding de *nome + descrição* e grava o ponto (payload com `vacancy_id`, `name` e `description`) ou o apaga pelo `vacancy_id`. Ao subir, o consumer acerta o Qdrant com o banco, o que também indexa as vagas que já existiam.
+- **ORM assíncrono, banco duplo.** SQLAlchemy 2 com models declarativos: PostgreSQL (asyncpg) em produção e SQLite (aiosqlite) para rodar sem infraestrutura. As tabelas são criadas na subida e **colunas novas são migradas automaticamente** em bancos já existentes.
+- **Tópicos criados pela própria aplicação.** Ao subir, e a cada minuto no consumer, o `TopicEnsurer` cria os tópicos (e os `.DLT`) que faltarem.
 - **Tokens fora do alcance do JavaScript.** Sessão em cookies `HttpOnly` + `Secure` + `SameSite`; o cookie do login com Google é `Lax`, porque o navegador descarta `Strict` numa volta vinda de outro site.
 - **Sem vazamento de segredos.** Erros do Google e do servidor chegam à tela só como código curto, nunca com a mensagem interna.
 - **Falha de aviso não derruba o fluxo.** Gravar uma notificação ou enfileirar um e-mail de etapa é "melhor esforço": o erro vai para o log e o processo segue.
 
 ### Cache com Redis (cache-aside)
 
-As leituras mais repetidas passam por um cache no Redis. É o padrão **cache-aside**: lê do cache; se não achar, lê do banco e grava no cache com prazo (TTL); quem altera ou apaga um dado **invalida** a entrada. Cada repositório tem um decorador (`infra/cache`) que se põe na frente do adaptador SQL.
+As leituras passam pelo `aside`, uma camada por tabela que fica entre o serviço e as operações do banco. É o padrão **cache-aside**:
 
-| O que fica em cache | Chave | TTL | Quando é invalidado |
-|---|---|---|---|
-| Identidade de quem está logado (lida em **toda** requisição autenticada) | `cache:user:identity:{publicId}` | 5 min | Salvar ou apagar o usuário (mudar papel, perfil, excluir conta) |
-| Lista de vagas e cada vaga por id | `cache:vacancy:*` | 5 min | Salvar ou apagar vaga, **criar ou apagar candidatura** (muda o contador de candidatos) e apagar usuário (leva as candidaturas junto) |
-| Avisos do sino: lista e contador de não lidos | `cache:notif:{userId}:*` | 60 s | Criar aviso, marcar como lido, marcar todos, apagar usuário |
+- **Criar:** grava no banco, guarda o resultado no Redis com prazo (TTL) e descarta as consultas em cache da tabela.
+- **Ler:** se está no cache, devolve; se não, lê do banco, guarda e devolve.
+- **Alterar ou apagar:** descarta o cache da tabela antes e depois da operação.
 
-**O que não entra no cache, de propósito:** candidaturas (o status muda a todo instante e o arquivo pode ter 5 MB), fotos (binários de até 2 MB), leituras com credenciais (login, 2FA, troca de senha) e verificações de existência.
+As chaves seguem `cache:<tabela>:id:<id>` e `cache:<tabela>:q:<consulta>`. O TTL é de **5 min**, e de **60 s** para candidaturas e avisos, que mudam o tempo todo.
 
-- **Sem credenciais no Redis.** A identidade guardada vem sem o hash da senha e sem o id do Google (`User.without_credentials()`).
-- **O cache nunca derruba a aplicação.** Toda falha do Redis (erro ou mais de 300 ms) vira "não achei" e a leitura segue pelo banco; depois de uma falha o cache fica desligado por 30 s, para não pagar o tempo limite a cada requisição. Apagar entradas continua sendo tentado.
-- **TTL curto como rede de segurança:** se uma invalidação falhar, o dado velho some sozinho em, no máximo, 5 min.
-- **Desligar:** `CACHE_ENABLED=false` remove os decoradores e tudo volta a ler direto do banco.
+**O que não entra no cache, de propósito:** a senha (hash) e o id do Google do usuário, o arquivo das candidaturas e dos currículos, fotos acima de 256 KB e consultas que juntam tabelas. Do usuário, só a identidade de quem está logado (lida em toda requisição autenticada) e as verificações de existência são guardadas.
+
+- **Sem credenciais no Redis.** A identidade guardada vem sem o hash da senha e sem o id do Google.
+- **O cache nunca derruba a aplicação.** Toda falha do Redis (erro ou mais de 300 ms) vira "não achei" e a leitura segue pelo banco; depois de uma falha o cache fica desligado por 30 s, para não pagar o tempo limite a cada requisição.
+- **TTL curto como rede de segurança:** se uma invalidação falhar, o dado velho some sozinho.
 
 ### Modelo de dados
 
@@ -245,7 +257,7 @@ são promovidos pelo raiz, em `/admin/usuarios`.
 
 ### IA com LangChain
 
-A comunicação com o modelo passa pelo **LangChain** (`ChatOpenAI`, em `infra/llm/providers.py`): o serviço de análise monta
+A comunicação com o modelo passa pelo **LangChain** (`ChatOpenAI`, em `agent/response.py`): o serviço de análise monta
 duas mensagens (sistema = prompt de triagem, humano = vaga + currículo) e chama `ainvoke`. Como o cliente fala o protocolo
 da OpenAI, **trocar de modelo ou de provedor é só configuração**:
 
@@ -264,12 +276,12 @@ respeitando o `Retry-After`).
 
 | Camada | Tecnologias |
 |---|---|
-| **Back end** | Python 3.14, FastAPI, SQLAlchemy 2 async (SQL puro), asyncpg, aiosqlite, redis-py asyncio, aiokafka, httpx, LangChain |
+| **Back end** | Python 3.14, FastAPI, SQLAlchemy 2 async (ORM), asyncpg, aiosqlite, redis-py asyncio, aiokafka, httpx, LangChain |
 | **Documentos** | pypdf (PDF) e python-docx (DOCX) para extrair o texto do currículo |
 | **Front end** | React 19, TypeScript, Vite 8, Tailwind CSS 4, React Router 7, Base UI + componentes no estilo shadcn/ui, lucide-react, Three.js (`@react-three/fiber` e `drei`) na cena 3D do login |
-| **Dados** | PostgreSQL 16, Redis 7 (códigos de verificação, refresh tokens, rate limit e **cache-aside** das leituras), Apache Kafka (tópicos `resume.analysis`, `email.send` e `vacancy.vector`), Qdrant (vetores das vagas) |
-| **IA** | **LangChain** (`langchain-openai`, `ChatOpenAI`) falando com qualquer servidor compatível com a API da OpenAI: OpenAI, Groq, Ollama, vLLM, LM Studio, OpenRouter… Aceita **base URL** e **chave de API opcional**. O prompt de triagem fica em `src/backend/resources/prompt/resume_analysis.md` |
-| **E-mail** | yagmail (SMTP do Gmail com senha de app); templates HTML em `src/backend/resources/templates` |
+| **Dados** | PostgreSQL 16, Redis 7 (códigos de verificação, refresh tokens, rate limit e **cache-aside** das leituras), Apache Kafka (tópicos `resume.analysis`, `email.send`, `vacancy.vector` e `resume.vector`), Qdrant (vetores das vagas e dos currículos) |
+| **IA** | **LangChain** (`langchain-openai`, `ChatOpenAI`) falando com qualquer servidor compatível com a API da OpenAI: OpenAI, Groq, Ollama, vLLM, LM Studio, OpenRouter… Aceita **base URL** e **chave de API opcional**. O prompt de triagem fica em `src/backend/rhhub/agent/prompts/resume_analysis.md` |
+| **E-mail** | yagmail (SMTP do Gmail com senha de app); templates HTML em `src/backend/rhhub/config/templates` |
 | **Autenticação** | BCrypt, JWT, Google OAuth 2.0, 2FA por e-mail |
 | **Infra** | Docker e Docker Compose, nginx, Railway, GitHub Actions |
 | **Testes** | pytest, pytest-asyncio, FastAPI TestClient, fakeredis |
@@ -281,14 +293,17 @@ AgentRH/
 ├── src/
 │   ├── backend/                    # API e consumers (Python / FastAPI)
 │   │   ├── rhhub/
-│   │   │   ├── domain/             # modelos, regras, JWT, etapas
-│   │   │   ├── service/            # casos de uso
-│   │   │   ├── application/web/    # app, filtros, rotas
-│   │   │   ├── infra/              # banco, redis, cache, kafka, llm, email, google, security
-│   │   │   ├── container.py        # montagem das dependências
-│   │   │   ├── main.py             # API       (uvicorn rhhub.main:app)
-│   │   │   └── consumer.py         # consumers (python -m rhhub.consumer)
-│   │   ├── resources/              # prompt da IA e templates de e-mail
+│   │   │   ├── app/                # API: main, middleware, handlers, depends, container, routes/
+│   │   │   ├── service/            # casos de uso e regras de negócio
+│   │   │   ├── repository/         # database (models, operations), aside, cache, vector
+│   │   │   ├── auth/               # BCrypt, JWT, códigos, política de acesso
+│   │   │   ├── config/             # settings e templates de e-mail
+│   │   │   ├── agent/              # prompts e cliente da IA
+│   │   │   ├── utils/              # e-mail, Google, documentos, embeddings
+│   │   │   ├── topics/             # nomes e criação dos tópicos do Kafka
+│   │   │   ├── producer/           # publicação no Kafka
+│   │   │   ├── consumers/          # consumo, retry, DLQ e tarefas de fundo
+│   │   │   ├── exceptions.py · logs.py
 │   │   └── kafka/                  # entrypoint do broker
 │   └── frontend/                   # SPA React + nginx
 │       └── src/
@@ -297,7 +312,7 @@ AgentRH/
 │           └── lib/                # api.ts (cliente HTTP), auth, tipos, formatação
 ├── tests/                          # unit, integration e functional (pytest)
 ├── Dockerfile · Dockerfile.Api · Dockerfile.Consumer · Dockerfile.kafka · Dockerfile.front
-├── compose.yml                     # Postgres, Redis, Kafka, API, consumer e front
+├── compose.yml                     # Postgres, Redis, Qdrant, Kafka, API, consumer e front
 ├── railway.*.json                  # configuração de cada serviço no Railway
 └── .github/                        # CI, templates de PR e issue, dependabot, CODEOWNERS
 ```
@@ -314,7 +329,7 @@ cp .env.compose.example .env
 docker compose up --build
 ```
 
-O front fica em <http://localhost:9000> e repassa `/api` para a API. Para http local, mantenha `COOKIE_SECURE=false` e `FRONTEND_URL=http://localhost:9000` (já vêm no exemplo).
+O front fica em <http://localhost:9000> e repassa `/api` para a API. O compose sobe também o Qdrant, e os tópicos do Kafka são criados pela própria aplicação. Para http local, mantenha `COOKIE_SECURE=false` e `FRONTEND_URL=http://localhost:9000` (já vêm no exemplo).
 
 ### Em desenvolvimento
 
@@ -322,12 +337,12 @@ Back end (Python 3.14):
 
 ```bash
 python -m venv .venv
-.venv/bin/pip install -r src/backend/requirements-dev.txt
+.venv/bin/pip install -r src/backend/requirements.txt
 cp src/backend/.env.example .env                  # na raiz do projeto; preencha
 
-cd src/backend
-../../.venv/bin/uvicorn rhhub.main:app --reload   # API
-../../.venv/bin/python -m rhhub.consumer          # consumers (precisam de Kafka)
+cd src/backend/rhhub
+../../../.venv/bin/uvicorn app.main:app --reload   # API
+../../../.venv/bin/python -m consumers.main        # consumers (precisam de Kafka)
 ```
 
 Front end (Node 22):
@@ -349,10 +364,10 @@ Sem `DATABASE_URL` a API usa SQLite. Sem Redis ela segue funcionando, sem cache,
 | `ADMIN_EMAIL` · `ADMIN_PASSWORD` | **Opcionais.** Se definidos, criam o admin raiz na subida. Sem eles, o primeiro acesso cria o administrador (veja abaixo) |
 | `JWT_SECRET` | Segredo dos tokens (32+ caracteres) |
 | `DATABASE_URL` · `REDIS_HOST` · `REDIS_PORT` · `REDIS_PASSWORD` · `KAFKA_URL` | Conexões. `DATABASE_URL` no formato `postgresql+asyncpg://…`; sem ela, a API usa SQLite (`SQLITE_PATH`) |
-| `QDRANT_URL` · `QDRANT_KEY` | Servidor Qdrant e chave (opcional). **Sem `QDRANT_URL` o Qdrant roda local, em disco** (`QDRANT_PATH`, padrão `./data/qdrant`) e a collection (`QDRANT_COLLECTION`, padrão `vacancies`) é criada se não existir. O modo local aceita um processo só: quem grava é o consumer |
+| `QDRANT_URL` · `QDRANT_KEY` | Servidor Qdrant e chave (opcional). **Sem `QDRANT_URL` o Qdrant roda local, em disco** (`QDRANT_PATH`, padrão `./data/qdrant`) e as collections (`QDRANT_COLLECTION`, padrão `vacancies`, e `QDRANT_RESUMES_COLLECTION`, padrão `resumes`) são criadas se não existir. O modo local aceita um processo só: quem grava é o consumer |
 | `EMBEDDING_MODEL` · `EMBEDDING_DIMENSION` | Modelo do sentence-transformers, carregado ao iniciar. Vazio: `paraphrase-multilingual-MiniLM-L12-v2` (384). Em outro modelo, a dimensão vem do próprio modelo; se você definir uma que não bate, o app avisa |
 | `RERANKING_MODEL` | Cross-encoder que ordena os candidatos da recomendação (a porcentagem mostrada é a similaridade real do vetor) (vazio: `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`; `none` desliga). Carregado ao iniciar |
-| `KAFKA_VECTOR_TOPIC` | Tópico dos eventos de vaga para o Qdrant (padrão `vacancy.vector`) |
+| `KAFKA_VECTOR_TOPIC` · `KAFKA_RESUME_VECTOR_TOPIC` | Tópicos dos eventos de vaga e de currículo salvo para o Qdrant (padrão `vacancy.vector` e `resume.vector`) |
 | `KAFKA_API_USER` · `KAFKA_API_KEY` | Autenticação SASL/PLAIN do Kafka (chave de 32+ caracteres) |
 | `LLM_BASE_URL` · `LLM_API_KEY` · `LLM_MODEL` | IA via LangChain: URL base de qualquer servidor compatível com a OpenAI. **A chave é opcional** (Ollama, vLLM e LM Studio locais não pedem). Tem prioridade sobre as chaves abaixo |
 | `groq_key` ou `open_ai_key` | Atalhos para Groq e OpenAI quando `LLM_BASE_URL` não está definida (a OpenAI tem prioridade) |
@@ -361,7 +376,6 @@ Sem `DATABASE_URL` a API usa SQLite. Sem Redis ela segue funcionando, sem cache,
 | `FRONTEND_URL` | Origem liberada no CORS e destino do retorno do Google |
 | `BACKEND_URL` | Lida pelo **front** (nginx): para onde repassar `/api` |
 | `COOKIE_SECURE` · `COOKIE_SAMESITE` | Atributos dos cookies de sessão |
-| `CACHE_ENABLED` | `false` desliga o cache Redis das leituras (padrão: ligado) |
 | `ENVIRONMENT` | `test` mostra os códigos na resposta, troca a IA por uma resposta fixa e não envia e-mail |
 
 A lista completa, com exemplos, está em [`src/backend/.env.example`](src/backend/.env.example).
@@ -370,12 +384,11 @@ A lista completa, com exemplos, está em [`src/backend/.env.example`](src/backen
 
 Os testes ficam em `tests/` e são divididos em **três categorias**, uma por pasta (o marcador do pytest é posto sozinho pelo `conftest.py`). Todos rodam no **ambiente de teste** (`ENVIRONMENT=test`): os códigos de verificação voltam na resposta, a IA é substituída por uma resposta fixa e os cookies não exigem HTTPS, então nada depende de e-mail nem de chave externa.
 
-| Categoria | Pasta | O que testa | Precisa de | Testes |
-|---|---|---|---|---|
-| **Unit** | `tests/unit` | Regras de domínio, JWT, política de acesso, etapas, validações, configuração, composição de e-mail | Nada: roda só na memória | 39 |
-| **Integration** | `tests/integration` | Uma peça de infraestrutura de cada vez: repositórios e migração de tabelas em SQLite, Redis em memória, cache, consumo Kafka com retry e DLQ, clientes HTTP (Google, LLM), leitura de PDF e DOCX | Nada externo; o teste com Kafka real só roda se `KAFKA_TEST_URL` estiver definido | 38 |
-| **Functional** | `tests/functional` | O sistema por fora: a API HTTP inteira (login, vagas, etapas, candidaturas, notificações, administração, retorno do Google) e o fluxo completo candidatura → fila → análise → e-mail | Nada externo | 43 |
-
+| Categoria | Pasta | O que testa | Precisa de |
+|---|---|---|---|
+| **Unit** | `tests/unit` | Regras de domínio, JWT, política de acesso, etapas, validações, configuração, composição de e-mail | Nada: roda só na memória |
+| **Integration** | `tests/integration` | Uma peça de infraestrutura de cada vez: repositórios e migração de tabelas em SQLite, Redis em memória, cache, consumo Kafka com retry e DLQ, clientes HTTP (Google, LLM), leitura de PDF e DOCX | Nada externo; o teste com Kafka real só roda se `KAFKA_TEST_URL` estiver definido |
+| **Functional** | `tests/functional` | O sistema por fora: a API HTTP inteira (login, vagas, etapas, candidaturas, notificações, administração, retorno do Google) e o fluxo completo candidatura → fila → análise → e-mail | Nada externo |
 ```bash
 python -m pytest tests -q                  # tudo
 python -m pytest tests/unit -q             # só unit
