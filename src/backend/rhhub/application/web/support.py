@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 
 from rhhub.domain import exceptions as ex
 from rhhub.domain.auth import TokenType
-from rhhub.domain.models import Notification, Resume, User, Vacancy
+from rhhub.domain.models import Invitation, Membership, Notification, Resume, User, Vacancy
 
 USER_ATTRIBUTE = "rhhub_public_id"
 _REASONS = {400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed",
@@ -114,7 +114,7 @@ def user_view(u: User, has_photo: bool | None = None) -> dict:
 
 def vacancy_view(v: Vacancy, admin: bool) -> dict:
     view = {"id": v.id, "name": v.name, "description": v.description, "requirements": v.requirements,
-            "responsibilities": v.responsibilities, "has_photo": v.has_photo, "stages": list(v.stages),
+            "responsibilities": v.responsibilities, "has_photo": v.has_photo, "company_id": v.company_id, "company_name": v.company_name, "stages": list(v.stages),
             "expires_at": iso(v.expires_at), "applicants": v.applicants if admin else None,
             "created_by": v.created_by if admin else None, "created_at": iso(v.created_at)}
     return {k: val for k, val in view.items() if val is not None}
@@ -124,6 +124,25 @@ def resume_view(r: Resume) -> dict:
     return {"id": r.id, "user_id": r.user_id, "vacancy_id": r.vacancy_id, "file_name": r.file_name,
             "content_type": r.content_type, "status": r.status.value, "reason": r.reason, "stage": r.stage,
             "created_at": iso(r.created_at)}
+
+
+def saved_resume_view(r) -> dict:
+    return {"id": r.id, "title": r.title, "file_name": r.file_name, "content_type": r.content_type,
+            "created_at": iso(r.created_at)}
+
+
+def candidate_view(hit) -> dict:
+    view = {"saved_resume_id": hit.saved.id, "title": hit.saved.title, "candidate_name": hit.candidate_name,
+            "content_type": hit.saved.content_type, "score": round(hit.score, 4)}
+    if hit.invite_status:
+        view["invite_status"] = hit.invite_status
+    return view
+
+
+def vacancy_invite_view(i) -> dict:
+    return {"id": i.id, "vacancy_id": i.vacancy_id, "vacancy_name": i.vacancy_name, "company_id": i.company_id,
+            "company_name": i.company_name, "resume_title": i.resume_title, "status": i.status.value,
+            "created_at": iso(i.created_at), "responded_at": iso(i.responded_at)}
 
 
 def notification_view(n: Notification) -> dict:
@@ -137,3 +156,25 @@ def code_body(sent) -> dict:
     if sent.code is not None:
         body["code"] = sent.code
     return body
+
+
+def company_view(view) -> dict:
+    """`view` é um CompanyView. my_permissions só vem para membros e admins (a lista de permissões da pessoa)."""
+    c = view.company
+    out = {"id": c.id, "name": c.name, "cnpj": c.cnpj, "niche": c.niche, "description": c.description,
+           "website": c.website, "location": c.location, "instagram": c.instagram, "has_photo": c.has_photo, "members": c.members,
+           "vacancies": c.vacancies, "created_at": iso(c.created_at)}
+    if view.permissions is not None:
+        out["my_permissions"] = sorted(p.value for p in view.permissions)
+        out["is_owner"] = view.owner
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def member_view(m: Membership) -> dict:
+    return {"user_id": str(m.user_public_id), "name": m.user_name, "email": m.user_email, "owner": m.owner,
+            "permissions": sorted(p.value for p in m.permissions), "created_at": iso(m.created_at)}
+
+
+def invitation_view(i: Invitation) -> dict:
+    return {"id": i.id, "company_id": i.company_id, "company_name": i.company_name, "email": i.email,
+            "permissions": sorted(p.value for p in i.permissions), "created_at": iso(i.created_at)}

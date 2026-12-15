@@ -2,9 +2,37 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+log = logging.getLogger(__name__)
+
+
+def find_env_file(start: Path | None = None) -> Path | None:
+    """O .env da raiz do projeto: ENV_FILE se existir; senão o primeiro .env subindo a partir desta pasta e da pasta atual."""
+    explicit = os.environ.get("ENV_FILE", "").strip()
+    if explicit:
+        return Path(explicit) if Path(explicit).is_file() else None
+    for base in (start or Path(__file__).resolve(), Path.cwd().resolve()):
+        for folder in base.parents if base.is_file() else (base, *base.parents):
+            candidate = folder / ".env"
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def load_env_file(path: Path | None = None) -> Path | None:
+    """Carrega o .env se existir; sem ele, só valem as variáveis do ambiente. Variável já definida no ambiente vence."""
+    path = path or find_env_file()
+    if path is None:
+        return None
+    load_dotenv(path, override=False)
+    return path
 
 
 def _env(*names: str, default: str = "") -> str:
@@ -48,14 +76,65 @@ class Kafka:
     retry_interval: float = 2.0
     email_topic: str = "email.send"
     analysis_topic: str = "resume.analysis"
+    vector_topic: str = "vacancy.vector"
+    resume_vector_topic: str = "resume.vector"
 
     @property
     def has_api_key(self) -> bool:
         return not _none(self.api_key)
 
 
+DEFAULT_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+DEFAULT_EMBEDDING_DIMENSION = 384  # a dimensão do modelo padrão
+DEFAULT_RERANKING_MODEL = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"  # multilíngue, o mesmo do ancor
+
+
+@dataclass(frozen=True)
+class Qdrant:
+    """Busca vetorial das vagas. Sem QDRANT_URL, o banco roda local, em disco (path)."""
+    url: str = ""
+    key: str = ""
+    path: str = "./data/qdrant"
+    collection: str = "vacancies"
+    resumes_collection: str = "resumes"  # currículos salvos, para a busca de candidatos
+    embedding_model: str = ""   # vazio: o modelo padrão
+    reranking_model: str = ""   # vazio: o modelo padrão; "none" desliga o reranking
+    dimension: int | None = None  # vazio: 384 no modelo padrão; em outro modelo, a dimensão que ele mesmo informa
+
+    @property
+    def has_url(self) -> bool:
+        return not _none(self.url)
+
+    @property
+    def has_key(self) -> bool:
+        return not _none(self.key)
+
+    @property
+    def model_name(self) -> str:
+        return DEFAULT_EMBEDDING_MODEL if _none(self.embedding_model) else self.embedding_model.strip()
+
+    @property
+    def reranker_name(self) -> str | None:
+        """Modelo do reranking, ou None quando está desligado (RERANKING_MODEL=none)."""
+        raw = self.reranking_model.strip()
+        if raw.lower() in ("none", "null", "off", "false", "desligado"):
+            return None
+        return raw or DEFAULT_RERANKING_MODEL
+
+    @property
+    def expected_dimension(self) -> int | None:
+        if self.dimension is not None:
+            return self.dimension
+        return DEFAULT_EMBEDDING_DIMENSION if self.model_name == DEFAULT_EMBEDDING_MODEL else None
+
+
 @dataclass(frozen=True)
 class Ai:
+    # Configuração genérica do LangChain: qualquer servidor compatível com a API da OpenAI (OpenAI, Groq, Ollama, vLLM,
+    # LM Studio, OpenRouter...). A chave é opcional (servidores locais não pedem).
+    base_url: str = ""
+    api_key: str = ""
+    model: str = ""
     openai_key: str = ""
     openai_model: str = "gpt-4o-mini"
     openai_base_url: str = "https://api.openai.com/v1"
@@ -87,6 +166,7 @@ class Settings:
     pool_size: int = 10
     redis: Redis = Redis()
     kafka: Kafka = Kafka()
+    qdrant: Qdrant = Qdrant()
     ai: Ai = Ai()
     email: Email = Email()
     google: Google = Google()
@@ -126,6 +206,7 @@ class Settings:
 
     @staticmethod
     def from_env() -> "Settings":
+        load_env_file()
         port = int(_env("REDIS_PORT", default="6379"))
         if not 1 <= port <= 65535:
             raise ValueError(f"REDIS_PORT inválida: {port}")
@@ -142,8 +223,23 @@ class Settings:
                 api_key=_env("KAFKA_API_KEY"),
                 consumers_enabled=_bool(_env("KAFKA_CONSUMERS_ENABLED"), True),
                 retry_interval=float(_env("KAFKA_RETRY_INTERVAL", default="2")),
+                vector_topic=_env("KAFKA_VECTOR_TOPIC", default="vacancy.vector"),
+                resume_vector_topic=_env("KAFKA_RESUME_VECTOR_TOPIC", default="resume.vector"),
+            ),
+            qdrant=Qdrant(
+                url=_env("QDRANT_URL"),
+                key=_env("QDRANT_KEY", "QDRANT_API_KEY"),
+                path=_env("QDRANT_PATH", default="./data/qdrant"),
+                collection=_env("QDRANT_COLLECTION", default="vacancies"),
+                resumes_collection=_env("QDRANT_RESUMES_COLLECTION", default="resumes"),
+                embedding_model=_env("EMBEDDING_MODEL"),
+                reranking_model=_env("RERANKING_MODEL"),
+                dimension=int(_env("EMBEDDING_DIMENSION")) if _env("EMBEDDING_DIMENSION") else None,
             ),
             ai=Ai(
+                base_url=_env("LLM_BASE_URL"),
+                api_key=_env("LLM_API_KEY"),
+                model=_env("LLM_MODEL"),
                 openai_key=_env("OPENAI_API_KEY", "open_ai_key"),
                 openai_model=_env("OPENAI_MODEL", default="gpt-4o-mini"),
                 openai_base_url=_env("OPENAI_BASE_URL", default="https://api.openai.com/v1"),

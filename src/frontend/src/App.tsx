@@ -4,6 +4,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { Toaster } from "@/components/ui/toast"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { AuthProvider, useAuth } from "@/lib/auth"
+import { ThemeProvider } from "@/lib/theme"
 import { isProfileIncomplete } from "@/lib/types"
 import CompleteProfile from "@/pages/CompleteProfile"
 import AdminResumes from "@/pages/AdminResumes"
@@ -12,7 +13,13 @@ import Dashboard from "@/pages/Dashboard"
 import Login from "@/pages/Login"
 import MyResumes from "@/pages/MyResumes"
 import Profile from "@/pages/Profile"
+import Invitations from "@/pages/Invitations"
+import SearchCandidates from "@/pages/SearchCandidates"
+import SavedResumes from "@/pages/SavedResumes"
 import Register from "@/pages/Register"
+import Companies from "@/pages/Companies"
+import Recommendations from "@/pages/Recommendations"
+import CompanyDetail from "@/pages/CompanyDetail"
 import Vacancies from "@/pages/Vacancies"
 
 function Loading() {
@@ -52,6 +59,7 @@ function PublicRoute() {
 
 export default function App() {
   return (
+    <ThemeProvider>
     <Toaster>
       <TooltipProvider>
         <AuthProvider>
@@ -60,6 +68,7 @@ export default function App() {
               <Route element={<PublicRoute />}>
                 <Route path="/login" element={<Login />} />
                 <Route path="/cadastro" element={<Register />} />
+                <Route path="/configurar" element={<Register admin />} />
               </Route>
               <Route element={<SessionRoute />}>
                 <Route path="/completar-cadastro" element={<CompleteProfile />} />
@@ -68,12 +77,18 @@ export default function App() {
                 <Route element={<AppLayout />}>
                   <Route path="/" element={<Dashboard />} />
                   <Route path="/vagas" element={<Vacancies />} />
+                  <Route path="/recomendacoes" element={<Recommendations />} />
+                  <Route path="/empresas" element={<Companies />} />
+                  <Route path="/empresas/:id" element={<CompanyDetail />} />
+                  <Route path="/curriculos" element={<SavedResumes />} />
+                  <Route path="/convites" element={<Invitations />} />
+                  <Route path="/buscar-candidatos" element={<SearchCandidates />} />
                   <Route path="/candidaturas" element={<MyResumes />} />
                   <Route path="/perfil" element={<Profile />} />
                   <Route element={<AdminRoute />}>
                     <Route path="/admin/usuarios" element={<AdminUsers />} />
-                    <Route path="/admin/candidaturas" element={<AdminResumes />} />
                   </Route>
+                  <Route path="/admin/candidaturas" element={<AdminResumes />} />
                 </Route>
               </Route>
               <Route path="*" element={<Navigate to="/" replace />} />
@@ -82,5 +97,6 @@ export default function App() {
         </AuthProvider>
       </TooltipProvider>
     </Toaster>
+    </ThemeProvider>
   )
 }

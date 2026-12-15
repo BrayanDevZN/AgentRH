@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react"
+import { Link } from "react-router-dom"
 import {
   BriefcaseBusinessIcon,
   CalendarIcon,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react"
 import { cn } from "cn"
 import { PageHeader } from "@/components/PageHeader"
+import { SavedResumeForm } from "@/components/SavedResumeForm"
 import { StageEditor } from "@/components/StageEditor"
 import { StageProgress } from "@/components/StageProgress"
 import { StatusBadge } from "@/components/StatusBadge"
@@ -55,7 +57,8 @@ import { toast } from "@/components/ui/toast"
 import { api, errorMessage } from "@/lib/api"
 import { useCurrentUser } from "@/lib/auth"
 import { endOfDayIso, formatDate, isExpired, toDateInput } from "@/lib/format"
-import { DEFAULT_STAGES, type Resume, type Vacancy } from "@/lib/types"
+import { DEFAULT_STAGES, type Company, type Resume, type SavedResume, type Vacancy } from "@/lib/types"
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useQuery } from "@/lib/use-query"
 
 const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"]
@@ -76,7 +79,7 @@ function VacancyCover({ vacancy, version, className }: { vacancy: Vacancy; versi
           className="size-full object-cover transition-transform duration-500 group-hover/vacancy:scale-105"
         />
       ) : (
-        <div className="grid size-full place-items-center bg-linear-to-br from-indigo-500/30 via-violet-500/20 to-cyan-400/25">
+        <div className="grid size-full place-items-center bg-linear-to-br from-primary/25 via-primary/10 to-muted">
           <BriefcaseBusinessIcon className="size-10 text-foreground/35" />
         </div>
       )}
@@ -153,9 +156,16 @@ function VacancyDetailsDialog({
             <div className="flex flex-col gap-6 p-6">
               <DialogHeader>
                 <DialogTitle className="text-xl">{vacancy.name}</DialogTitle>
-                <DialogDescription className="flex items-center gap-1.5">
-                  <CalendarIcon className="size-3.5" />
-                  Publicada em {formatDate(vacancy.created_at)}
+                <DialogDescription className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="flex items-center gap-1.5">
+                    <CalendarIcon className="size-3.5" />
+                    Publicada em {formatDate(vacancy.created_at)}
+                  </span>
+                  {vacancy.company_name && (
+                    <Link to={`/empresas/${vacancy.company_id}`} className="underline underline-offset-4">
+                      {vacancy.company_name}
+                    </Link>
+                  )}
                 </DialogDescription>
               </DialogHeader>
               <VacancyMeta vacancy={vacancy} isAdmin={isAdmin} />
@@ -281,17 +291,20 @@ function PhotoPicker({
 
 function VacancyFormDialog({
   vacancy,
+  companies,
   version,
   open,
   onOpenChange,
   onSaved,
 }: {
   vacancy: Vacancy | null
+  companies: Company[]
   version: number
   open: boolean
   onOpenChange: (open: boolean) => void
   onSaved: () => void
 }) {
+  const [companyId, setCompanyId] = useState<number | null>(null)
   const [name, setName] = useState("")
   const [description, setDescription] = useState("")
   const [requirements, setRequirements] = useState("")
@@ -307,6 +320,7 @@ function VacancyFormDialog({
   if (open !== lastOpen) {
     setLastOpen(open)
     if (open) {
+      setCompanyId(vacancy?.company_id ?? (companies.length === 1 ? companies[0].id : null))
       setName(vacancy?.name ?? "")
       setDescription(vacancy?.description ?? "")
       setRequirements(vacancy?.requirements ?? "")
@@ -326,7 +340,13 @@ function VacancyFormDialog({
       const original = toDateInput(vacancy?.expires_at)
       const expiresAt = expires === original ? undefined : expires ? endOfDayIso(expires) : ""
       const data = { name, description, requirements, responsibilities, stages, expiresAt } // vazio em requisitos/responsabilidades apaga
-      const saved = vacancy ? await api.vacancies.update(vacancy.id, data) : await api.vacancies.create(data)
+      if (!vacancy && companyId === null) {
+        toast.add({ title: "Escolha a empresa", description: "Toda vaga pertence a uma empresa.", type: "error" })
+        return
+      }
+      const saved = vacancy
+        ? await api.vacancies.update(vacancy.id, data)
+        : await api.vacancies.create({ ...data, companyId: companyId ?? undefined })
       let photoProblem: string | null = null
       try {
         if (file) await api.vacancies.uploadPhoto(saved.id, file)
@@ -359,6 +379,29 @@ function VacancyFormDialog({
             </DialogDescription>
           </DialogHeader>
           <FieldGroup>
+            <Field>
+              <FieldLabel htmlFor="vacancy-company">Empresa *</FieldLabel>
+              {vacancy ? (
+                <p id="vacancy-company" className="text-sm text-muted-foreground">{vacancy.company_name ?? "Sem empresa"}</p>
+              ) : (
+                <Select
+                  items={companies.map((c) => ({ value: String(c.id), label: c.name }))}
+                  value={companyId === null ? null : String(companyId)}
+                  onValueChange={(value) => setCompanyId(value ? Number(value) : null)}
+                >
+                  <SelectTrigger id="vacancy-company" className="w-full">
+                    <SelectValue placeholder="Selecione a empresa" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {companies.map((c) => (
+                        <SelectItem key={c.id} value={String(c.id)}>{c.name}</SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              )}
+            </Field>
             <Field>
               <FieldLabel htmlFor="vacancy-name">Nome *</FieldLabel>
               <Input id="vacancy-name" required value={name} onChange={(e) => setName(e.target.value)} />
@@ -444,21 +487,45 @@ function ApplyDialog({
   onOpenChange: (open: boolean) => void
   onApplied: () => void
 }) {
-  const [file, setFile] = useState<File | null>(null)
+  const [saved, setSaved] = useState<SavedResume[] | null>(null)
+  const [selected, setSelected] = useState<number | null>(null)
+  const [creating, setCreating] = useState(false)
   const [busy, setBusy] = useState(false)
+
+  // Ao abrir, carrega os currículos salvos. Sem nenhum, já abre o cadastro de um novo.
+  useEffect(() => {
+    if (!vacancy) return
+    let active = true
+    setSaved(null)
+    setSelected(null)
+    setCreating(false)
+    api.savedResumes
+      .list()
+      .then((list) => {
+        if (!active) return
+        setSaved(list)
+        setSelected(list[0]?.id ?? null)
+        setCreating(list.length === 0)
+      })
+      .catch((error) => {
+        if (active) toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
+      })
+    return () => {
+      active = false
+    }
+  }, [vacancy])
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
-    if (!vacancy || !file) return
+    if (!vacancy || selected === null) return
     setBusy(true)
     try {
-      await api.resumes.create(vacancy.id, file)
+      await api.resumes.create(vacancy.id, selected)
       toast.add({
-        title: "Currículo enviado",
+        title: "Candidatura enviada",
         description: "A IA está analisando. O resultado chega por e-mail e em Minhas candidaturas.",
         type: "success",
       })
-      setFile(null)
       onOpenChange(false)
       onApplied()
     } catch (error) {
@@ -471,28 +538,65 @@ function ApplyDialog({
   return (
     <Dialog open={vacancy !== null} onOpenChange={onOpenChange}>
       <DialogContent>
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <DialogHeader>
-            <DialogTitle>Candidatar-se</DialogTitle>
-            <DialogDescription>{vacancy?.name}</DialogDescription>
-          </DialogHeader>
-          <Field>
-            <FieldLabel htmlFor="resume-file">Currículo (PDF ou DOCX)</FieldLabel>
-            <Input
-              id="resume-file"
-              type="file"
-              accept="application/pdf,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx"
-              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+        <DialogHeader>
+          <DialogTitle>Candidatar-se</DialogTitle>
+          <DialogDescription>{vacancy?.name}</DialogDescription>
+        </DialogHeader>
+        {saved === null ? (
+          <Skeleton className="h-24 rounded-lg" />
+        ) : creating ? (
+          <div className="flex flex-col gap-3">
+            <p className="text-sm text-muted-foreground">
+              {saved.length === 0
+                ? "Você ainda não tem currículos salvos. Cadastre o primeiro para se candidatar."
+                : "Cadastre um novo currículo."}
+            </p>
+            <SavedResumeForm
+              onSaved={(created) => {
+                setSaved([created, ...saved])
+                setSelected(created.id)
+                setCreating(false)
+              }}
+              onCancel={saved.length > 0 ? () => setCreating(false) : undefined}
             />
-            <FieldDescription>Até 5 MB. Você pode se candidatar uma vez por vaga.</FieldDescription>
-          </Field>
-          <DialogFooter>
-            <Button type="submit" disabled={busy || !file}>
-              {busy ? <Spinner data-icon="inline-start" /> : <UploadIcon data-icon="inline-start" />}
-              Enviar currículo
-            </Button>
-          </DialogFooter>
-        </form>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+            <Field>
+              <FieldLabel htmlFor="apply-resume">Currículo</FieldLabel>
+              <Select
+                items={saved.map((r) => ({ value: String(r.id), label: r.title }))}
+                value={selected === null ? null : String(selected)}
+                onValueChange={(value) => setSelected(value ? Number(value) : null)}
+              >
+                <SelectTrigger id="apply-resume" className="w-full">
+                  <SelectValue placeholder="Escolha um currículo" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {saved.map((r) => (
+                      <SelectItem key={r.id} value={String(r.id)}>
+                        {r.title}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              <FieldDescription>
+                Você pode se candidatar uma vez por vaga.{" "}
+                <button type="button" className="underline underline-offset-2" onClick={() => setCreating(true)}>
+                  Cadastrar outro currículo
+                </button>
+              </FieldDescription>
+            </Field>
+            <DialogFooter>
+              <Button type="submit" disabled={busy || selected === null}>
+                {busy ? <Spinner data-icon="inline-start" /> : <UploadIcon data-icon="inline-start" />}
+                Enviar candidatura
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
       </DialogContent>
     </Dialog>
   )
@@ -510,9 +614,20 @@ export default function Vacancies() {
   const [photoVersion, setPhotoVersion] = useState(() => Date.now()) // muda a cada edição: busca a foto de novo
 
   const { data, reload } = useQuery(async () => {
-    const [vacancies, resumes] = await Promise.all([api.vacancies.list(), api.resumes.listMine()])
-    return { vacancies, resumes }
+    // Quem pode publicar: o admin em qualquer empresa; os demais, nas empresas em que têm a permissão de vagas.
+    const [vacancies, resumes, mine, everything] = await Promise.all([
+      api.vacancies.list(),
+      api.resumes.listMine(),
+      api.companies.mine(),
+      isAdmin ? api.companies.search() : Promise.resolve([] as Company[]),
+    ])
+    const manageable = isAdmin ? everything : mine.filter((c) => c.my_permissions?.includes("vacancies"))
+    return { vacancies, resumes, manageable }
   })
+
+  const manageable = data?.manageable ?? []
+  const canManage = (vacancy: Vacancy) =>
+    isAdmin || (vacancy.company_id !== undefined && manageable.some((c) => c.id === vacancy.company_id))
 
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase()
@@ -551,14 +666,20 @@ export default function Vacancies() {
     <>
       <PageHeader
         title="Vagas"
-        description={isAdmin ? "Publique e gerencie as vagas abertas." : "Encontre uma vaga e envie seu currículo."}
+        description={manageable.length > 0 ? "Publique e gerencie as vagas das suas empresas." : "Encontre uma vaga e envie seu currículo."}
         actions={
-          isAdmin && (
+          data &&
+          (manageable.length > 0 ? (
             <Button onClick={openCreate}>
               <PlusIcon data-icon="inline-start" />
               Nova vaga
             </Button>
-          )
+          ) : (
+            <Button variant="outline" render={<Link to="/empresas" />}>
+              <PlusIcon data-icon="inline-start" />
+              Cadastre uma empresa para publicar vagas
+            </Button>
+          ))
         }
       />
 
@@ -610,7 +731,15 @@ export default function Vacancies() {
                     <CalendarIcon className="size-3.5" />
                     Publicada em {formatDate(vacancy.created_at)}
                   </CardDescription>
-                  {isAdmin && (
+                  {vacancy.company_name && (
+                    <Link
+                      to={`/empresas/${vacancy.company_id}`}
+                      className="text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                    >
+                      {vacancy.company_name}
+                    </Link>
+                  )}
+                  {canManage(vacancy) && (
                     <CardAction>
                       <DropdownMenu>
                         <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" />}>
@@ -635,7 +764,7 @@ export default function Vacancies() {
                 </CardHeader>
                 <CardContent className="flex flex-1 flex-col gap-3">
                   <p className="line-clamp-3 text-sm text-muted-foreground">{vacancy.description}</p>
-                  <VacancyMeta vacancy={vacancy} isAdmin={isAdmin} />
+                  <VacancyMeta vacancy={vacancy} isAdmin={canManage(vacancy)} />
                   {(vacancy.requirements || vacancy.responsibilities) && (
                     <div className="flex flex-wrap gap-1.5">
                       {vacancy.requirements && <Badge variant="secondary">Requisitos</Badge>}
@@ -671,6 +800,7 @@ export default function Vacancies() {
 
       <VacancyFormDialog
         vacancy={editing}
+        companies={manageable}
         version={photoVersion}
         open={formOpen}
         onOpenChange={setFormOpen}
@@ -683,7 +813,7 @@ export default function Vacancies() {
         vacancy={viewing}
         version={photoVersion}
         resume={viewing ? myResume(viewing.id) : undefined}
-        isAdmin={isAdmin}
+        isAdmin={viewing ? canManage(viewing) : false}
         onOpenChange={(open) => !open && setViewing(null)}
         onApply={setApplying}
       />

@@ -85,6 +85,9 @@ class User:
     def with_password_hash(self, value: str | None) -> "User":
         return replace(self, password_hash=value)
 
+    def with_name(self, value: str) -> "User":
+        return replace(self, name=value)
+
     def with_two_factor(self, enabled: bool) -> "User":
         return replace(self, two_factor=enabled)
 
@@ -115,6 +118,8 @@ class Vacancy:
     stages: tuple[str, ...] = DEFAULT_STAGES
     expires_at: datetime | None = None
     applicants: int = 0
+    company_id: int | None = None
+    company_name: str | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "stages", tuple(self.stages) if self.stages else DEFAULT_STAGES)
@@ -145,6 +150,42 @@ class ResumeFile:
     content: bytes
     file_name: str
     content_type: str
+
+
+@dataclass(frozen=True)
+class SavedResume:
+    """Currículo guardado pelo candidato, com o nome que ele escolheu, para se candidatar sem enviar o arquivo de novo."""
+
+    id: int | None
+    user_id: int
+    title: str
+    file_name: str
+    content_type: str
+    created_at: datetime | None = None
+
+
+class InviteStatus(str, Enum):
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    DECLINED = "declined"
+
+
+@dataclass(frozen=True)
+class VacancyInvite:
+    """Convite de uma empresa para um candidato se candidatar a uma vaga, usando um currículo que ele salvou."""
+
+    id: int | None
+    vacancy_id: int
+    user_id: int
+    saved_resume_id: int | None
+    invited_by: int | None
+    status: InviteStatus = InviteStatus.PENDING
+    created_at: datetime | None = None
+    responded_at: datetime | None = None
+    vacancy_name: str | None = None
+    company_id: int | None = None
+    company_name: str | None = None
+    resume_title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -217,10 +258,14 @@ class EmailMessage:
     subject: str
     content: str
     type: str = "html"
+    image: bytes | None = None  # logo/foto embutida no corpo (cid:brand-image), enviada junto com o e-mail
+    image_type: str | None = None
 
     @staticmethod
-    def html(to: str, subject: str, html: str) -> "EmailMessage":
-        return EmailMessage(to, subject, html, "html")
+    def html(to: str, subject: str, html: str, image: "ProfilePhoto | None" = None) -> "EmailMessage":
+        if image is None:
+            return EmailMessage(to, subject, html, "html")
+        return EmailMessage(to, subject, html, "html", image.content, image.content_type)
 
     @staticmethod
     def text(to: str, subject: str, text: str) -> "EmailMessage":
@@ -229,3 +274,81 @@ class EmailMessage:
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+class CompanyPermission(str, Enum):
+    """O que um membro pode fazer na empresa. O dono (quem criou) tem todas e não perde nenhuma."""
+
+    VACANCIES = "vacancies"  # criar, editar e excluir as vagas da empresa
+    RESUMES = "resumes"  # ver as candidaturas das vagas, baixar os currículos e mover os candidatos de etapa
+    MEMBERS = "members"  # convidar pessoas, mudar permissões e remover membros
+    COMPANY = "company"  # editar os dados da empresa
+
+    @staticmethod
+    def parse_all(raw) -> frozenset["CompanyPermission"]:
+        if raw is None:
+            return frozenset()
+        if isinstance(raw, str) or not hasattr(raw, "__iter__"):
+            raise ex.Invalid("As permissões precisam ser uma lista.")
+        found = set()
+        for item in raw:
+            try:
+                found.add(CompanyPermission(str(item).strip().lower()))
+            except ValueError:
+                raise ex.Invalid(f"Permissão inválida: {item}") from None
+        return frozenset(found)
+
+    @staticmethod
+    def join(permissions) -> str:
+        return ",".join(sorted(p.value for p in permissions))
+
+    @staticmethod
+    def split(raw: str | None) -> frozenset["CompanyPermission"]:
+        return frozenset(CompanyPermission(p) for p in (raw or "").split(",") if p.strip())
+
+
+ALL_PERMISSIONS = frozenset(CompanyPermission)
+
+
+@dataclass(frozen=True)
+class Company:
+    id: int | None
+    name: str
+    cnpj: str
+    niche: str
+    description: str | None
+    website: str | None
+    location: str | None
+    created_by: int | None
+    created_at: datetime | None = None
+    members: int = 0
+    vacancies: int = 0
+    has_photo: bool = False
+    instagram: str | None = None
+
+
+@dataclass(frozen=True)
+class Membership:
+    id: int | None
+    company_id: int
+    user_id: int
+    owner: bool
+    permissions: frozenset
+    created_at: datetime | None = None
+    user_public_id: uuid.UUID | None = None
+    user_name: str | None = None
+    user_email: str | None = None
+
+    def can(self, permission: CompanyPermission) -> bool:
+        return self.owner or permission in self.permissions
+
+
+@dataclass(frozen=True)
+class Invitation:
+    id: int | None
+    company_id: int
+    email: str
+    permissions: frozenset
+    invited_by: int | None
+    created_at: datetime | None = None
+    company_name: str | None = None

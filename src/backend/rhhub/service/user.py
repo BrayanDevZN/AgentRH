@@ -18,6 +18,7 @@ class Update:
     gender: str | None = None
     two_factor: bool | None = None
     cpf: str | None = None
+    name: str | None = None
 
 
 class UserService:
@@ -53,7 +54,8 @@ class UserService:
             if user.is_google and change.two_factor:
                 raise ex.Unprocessable("Contas do Google não usam verificação em duas etapas.")
             two_factor = change.two_factor
-        return await self.users.save(user.with_profile(cpf, age, gender).with_two_factor(two_factor))
+        name = user.name if change.name is None else rules.name(change.name)
+        return await self.users.save(user.with_name(name).with_profile(cpf, age, gender).with_two_factor(two_factor))
 
     async def complete_profile(self, public_id: uuid.UUID, cpf, age, gender) -> User:
         """Completa o cadastro de quem entrou com o Google: CPF, idade e gênero juntos e obrigatórios."""

@@ -1,7 +1,7 @@
 """Kafka: conexão, tópicos, publicação, consumo com retry e DLQ, reenfileiramento e conferência dos tópicos.
 
 - KAFKA_URL vazia ou none: Kafka local (localhost:9092). KAFKA_API_KEY preenchida: SASL_PLAINTEXT/PLAIN.
-- Dois tópicos (resume.analysis e email.send), cada um com 3 partições, mais os .DLT (também 3: a mensagem morta vai
+- Três tópicos (resume.analysis, email.send e vacancy.vector), cada um com 3 partições, mais os .DLT (também 3: a mensagem morta vai
   para a mesma partição).
 - Falhou: novas tentativas com espera crescente (2 s, 4 s, 8 s) e, no fim, tabela dead_letters + .DLT. Mensagem
   malformada ou e-mail inválido não adianta repetir: vai direto para a DLQ (1 tentativa).
@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import re
@@ -29,6 +30,8 @@ SAFE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 ANALYSIS_RETRIES = 3
 EMAIL_RETRIES = 2
+VECTOR_RETRIES = 3
+VECTOR_ACTIONS = ("upsert", "delete")
 PRODUCER_REQUEST_TIMEOUT_MS = 8_000
 START_TIMEOUT = 5.0
 SEND_TIMEOUT = 12.0
@@ -76,11 +79,15 @@ def connection_kwargs(kafka: KafkaSettings) -> dict:
 
 
 class KafkaTopics:
-    def __init__(self, email: str = "email.send", analysis: str = "resume.analysis", partitions: int = 3):
-        self.email, self.analysis, self.partitions = email, analysis, partitions
+    def __init__(self, email: str = "email.send", analysis: str = "resume.analysis", partitions: int = 3,
+                 vector: str = "vacancy.vector", resume_vector: str = "resume.vector"):
+        self.email, self.analysis, self.partitions, self.vector = email, analysis, partitions, vector
+        self.resume_vector = resume_vector
 
     email_group = "rhhub-email"
     analysis_group = "rhhub-analysis"
+    vector_group = "rhhub-vector"
+    resume_vector_group = "rhhub-resume-vector"
 
     @staticmethod
     def dead_letter_of(topic: str) -> str:
@@ -88,7 +95,9 @@ class KafkaTopics:
 
     @property
     def all(self) -> list[str]:
-        return [self.email, self.dead_letter_of(self.email), self.analysis, self.dead_letter_of(self.analysis)]
+        return [self.email, self.dead_letter_of(self.email), self.analysis, self.dead_letter_of(self.analysis),
+                self.vector, self.dead_letter_of(self.vector), self.resume_vector,
+                self.dead_letter_of(self.resume_vector)]
 
 
 class KafkaPublisher:
@@ -145,7 +154,52 @@ class EmailPublisher:
     async def publish(self, resume_id: int | None, message: EmailMessage) -> None:
         payload = {"resumeId": resume_id, "to": message.to, "subject": message.subject, "content": message.content,
                    "type": message.type}
+        if message.image:
+            payload["image"] = base64.b64encode(message.image).decode("ascii")
+            payload["imageType"] = message.image_type
         await self.kafka.send(self.topics.email, None if resume_id is None else str(resume_id), json.dumps(payload))
+
+
+class VacancyVectorPublisher:
+    """Pede para o consumer criar/atualizar (`upsert`) ou apagar (`delete`) a vaga no Qdrant. A chave é o id da vaga:
+    os eventos da mesma vaga ficam na mesma partição, em ordem."""
+
+    def __init__(self, kafka: KafkaPublisher, topics: KafkaTopics):
+        self.kafka, self.topics = kafka, topics
+
+    async def publish(self, action: str, vacancy_id: int) -> None:
+        if action not in VECTOR_ACTIONS:
+            raise ValueError(f"Ação inválida: {action}")
+        await self.kafka.send(self.topics.vector, str(vacancy_id),
+                              json.dumps({"action": action, "vacancyId": vacancy_id}))
+
+
+class ResumeVectorPublisher:
+    """Pede para o consumer indexar (`upsert`) ou apagar (`delete`) um currículo salvo no Qdrant. A chave é o id do
+    currículo: os eventos do mesmo currículo ficam na mesma partição, em ordem."""
+
+    def __init__(self, kafka: KafkaPublisher, topics: KafkaTopics):
+        self.kafka, self.topics = kafka, topics
+
+    async def publish(self, action: str, saved_resume_id: int) -> None:
+        if action not in VECTOR_ACTIONS:
+            raise ValueError(f"Ação inválida: {action}")
+        await self.kafka.send(self.topics.resume_vector, str(saved_resume_id),
+                              json.dumps({"action": action, "savedResumeId": saved_resume_id}))
+
+
+def parse_resume_vector_message(payload: str) -> tuple[str, int]:
+    data = json.loads(payload)
+    if not isinstance(data, dict) or data.get("action") not in VECTOR_ACTIONS or data.get("savedResumeId") is None:
+        raise ValueError("Mensagem de currículo inválida")
+    return data["action"], int(data["savedResumeId"])
+
+
+def parse_vector_message(payload: str) -> tuple[str, int]:
+    data = json.loads(payload)
+    if not isinstance(data, dict) or data.get("action") not in VECTOR_ACTIONS or data.get("vacancyId") is None:
+        raise ValueError("Mensagem de vaga inválida")
+    return data["action"], int(data["vacancyId"])
 
 
 def parse_analysis_message(payload: str) -> int:
@@ -160,7 +214,9 @@ def parse_email_message(payload: str) -> EmailMessage:
     data = json.loads(payload)
     if not isinstance(data, dict):
         raise ValueError("Mensagem de e-mail inválida")
-    return EmailMessage(data.get("to"), data.get("subject"), data.get("content"), data.get("type") or "html")
+    image = base64.b64decode(data["image"]) if data.get("image") else None
+    return EmailMessage(data.get("to"), data.get("subject"), data.get("content"), data.get("type") or "html",
+                        image, data.get("imageType") if image else None)
 
 
 def _not_retryable(error: BaseException) -> bool:

@@ -84,19 +84,65 @@ def statements(d: Dialect) -> list[tuple[str, list[str]]]:
                 updated_at   {d.timestamp_now()},
                 CONSTRAINT ck_user_photos_type CHECK (content_type IN ('image/jpeg', 'image/png', 'image/webp'))
             )"""]),
+        ("companies", [f"""
+            CREATE TABLE IF NOT EXISTS companies (
+                id          {d.id()},
+                name        {d.varchar(120)} NOT NULL,
+                cnpj        {d.varchar(14)} NOT NULL,
+                niche       {d.varchar(80)} NOT NULL,
+                description {d.text()},
+                website     {d.varchar(255)},
+                location    {d.varchar(120)},
+                instagram   {d.varchar(30)},
+                created_by  {d.bigint()} REFERENCES users (id) ON DELETE SET NULL,
+                created_at  {d.timestamp_now()},
+                CONSTRAINT uq_companies_name UNIQUE (name),
+                CONSTRAINT uq_companies_cnpj UNIQUE (cnpj)
+            )"""]),
+        ("company_photos", [f"""
+            CREATE TABLE IF NOT EXISTS company_photos (
+                company_id   {d.bigint()} PRIMARY KEY REFERENCES companies (id) ON DELETE CASCADE,
+                content_type {d.varchar(20)} NOT NULL,
+                content      {d.blob()} NOT NULL,
+                updated_at   {d.timestamp_now()},
+                CONSTRAINT ck_company_photos_type CHECK (content_type IN ('image/jpeg', 'image/png', 'image/webp'))
+            )"""]),
+        ("company_members", [f"""
+            CREATE TABLE IF NOT EXISTS company_members (
+                id          {d.id()},
+                company_id  {d.bigint()} NOT NULL REFERENCES companies (id) ON DELETE CASCADE,
+                user_id     {d.bigint()} NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                owner       {d.bool_false()},
+                permissions {d.varchar(100)} NOT NULL DEFAULT '',
+                created_at  {d.timestamp_now()},
+                CONSTRAINT uq_company_members UNIQUE (company_id, user_id)
+            )"""]),
+        ("company_invitations", [f"""
+            CREATE TABLE IF NOT EXISTS company_invitations (
+                id          {d.id()},
+                company_id  {d.bigint()} NOT NULL REFERENCES companies (id) ON DELETE CASCADE,
+                email       {d.varchar(255)} NOT NULL,
+                permissions {d.varchar(100)} NOT NULL DEFAULT '',
+                invited_by  {d.bigint()} REFERENCES users (id) ON DELETE SET NULL,
+                created_at  {d.timestamp_now()},
+                CONSTRAINT uq_company_invitations UNIQUE (company_id, email)
+            )"""]),
         ("vacancies", [f"""
             CREATE TABLE IF NOT EXISTS vacancies (
                 id          {d.id()},
                 created_by  {d.bigint()} REFERENCES users (id) ON DELETE SET NULL,
+                company_id  {d.bigint()} REFERENCES companies (id) ON DELETE CASCADE,
                 name        {d.varchar(160)} NOT NULL,
                 description {d.text()} NOT NULL,
                 requirements {d.text()},
                 responsibilities {d.text()},
                 stages      {d.text()},
                 expires_at  {d.timestamp_nullable()},
-                created_at  {d.timestamp_now()},
-                CONSTRAINT uq_vacancies_name UNIQUE (name)
+                created_at  {d.timestamp_now()}
             )"""]),
+        # depois da coluna company_id (que bancos antigos ganham por ALTER); o nome é único dentro da empresa
+        ("vacancies_index", ["CREATE UNIQUE INDEX IF NOT EXISTS uq_vacancies_company_name "
+                             "ON vacancies (COALESCE(company_id, 0), name)"]),
         ("vacancy_photos", [f"""
             CREATE TABLE IF NOT EXISTS vacancy_photos (
                 vacancy_id   {d.bigint()} PRIMARY KEY REFERENCES vacancies (id) ON DELETE CASCADE,
@@ -122,6 +168,32 @@ def statements(d: Dialect) -> list[tuple[str, list[str]]]:
             )""",
             "CREATE INDEX IF NOT EXISTS idx_resumes_vacancy ON resumes (vacancy_id)",
             "CREATE INDEX IF NOT EXISTS idx_resumes_status ON resumes (status)"]),
+        ("saved_resumes", [f"""
+            CREATE TABLE IF NOT EXISTS saved_resumes (
+                id           {d.id()},
+                user_id      {d.bigint()} NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                title        {d.varchar(80)} NOT NULL,
+                file         {d.blob()} NOT NULL,
+                file_name    {d.varchar(255)} NOT NULL,
+                content_type {d.varchar(120)} NOT NULL,
+                created_at   {d.timestamp_now()},
+                CONSTRAINT uq_saved_resumes_user_title UNIQUE (user_id, title)
+            )""",
+            "CREATE INDEX IF NOT EXISTS idx_saved_resumes_user ON saved_resumes (user_id)"]),
+        ("vacancy_invitations", [f"""
+            CREATE TABLE IF NOT EXISTS vacancy_invitations (
+                id              {d.id()},
+                vacancy_id      {d.bigint()} NOT NULL REFERENCES vacancies (id) ON DELETE CASCADE,
+                user_id         {d.bigint()} NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                saved_resume_id {d.bigint()} REFERENCES saved_resumes (id) ON DELETE SET NULL,
+                invited_by      {d.bigint()} REFERENCES users (id) ON DELETE SET NULL,
+                status          {d.varchar(10)} NOT NULL DEFAULT 'pending',
+                created_at      {d.timestamp_now()},
+                responded_at    {d.timestamp_nullable()},
+                CONSTRAINT uq_vacancy_invitations UNIQUE (vacancy_id, user_id),
+                CONSTRAINT ck_vacancy_invitations_status CHECK (status IN ('pending', 'accepted', 'declined'))
+            )""",
+            "CREATE INDEX IF NOT EXISTS idx_vacancy_invitations_user ON vacancy_invitations (user_id)"]),
         ("dead_letters", [f"""
             CREATE TABLE IF NOT EXISTS dead_letters (
                 id              {d.id()},
@@ -158,8 +230,10 @@ def statements(d: Dialect) -> list[tuple[str, list[str]]]:
 def new_columns(d: Dialect) -> dict[str, list[tuple[str, str]]]:
     """Colunas que bancos já criados talvez não tenham (também constam no CREATE TABLE)."""
     return {
-        "vacancies": [("requirements", d.text()), ("responsibilities", d.text()), ("stages", d.text()),
+        "vacancies": [("company_id", d.bigint() + " REFERENCES companies (id) ON DELETE CASCADE"),
+                      ("requirements", d.text()), ("responsibilities", d.text()), ("stages", d.text()),
                       ("expires_at", d.timestamp_nullable())],
+        "companies": [("instagram", d.varchar(30))],
         "resumes": [("stage", d.varchar(60) + " NOT NULL DEFAULT 'Triagem'")],
     }
 

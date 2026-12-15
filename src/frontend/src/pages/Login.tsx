@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react"
+import { useEffect, useState, type FormEvent } from "react"
 import { Link, useNavigate, useSearchParams } from "react-router-dom"
 import { ArrowLeftIcon } from "lucide-react"
 import { AuthLayout } from "@/components/AuthLayout"
@@ -28,6 +28,7 @@ function googleFailure(reason: string): string {
     no_account: "Não encontramos uma conta com esse e-mail do Google.",
     not_gmail: "Só contas @gmail.com podem entrar.",
     email_not_verified: "O Google não verificou o e-mail dessa conta.",
+    already_set_up: "O sistema já foi configurado: já existe um administrador. Entre com a sua conta.",
   }
   if (known[reason]) return known[reason]
   if (reason.startsWith("server_error")) return "O servidor falhou ao concluir o login. Tente de novo; se repetir, avise o suporte."
@@ -42,6 +43,16 @@ export default function Login() {
   const [password, setPassword] = useState("")
   const [code, setCode] = useState("")
   const [busy, setBusy] = useState(false)
+
+  // Primeiro acesso: sem nenhum administrador, o login leva direto para a criação dele.
+  useEffect(() => {
+    api.auth
+      .setupRequired()
+      .then((required) => {
+        if (required) navigate("/configurar", { replace: true })
+      })
+      .catch(() => {})
+  }, [navigate])
   const [params] = useSearchParams()
 
   // O back end volta para /login?error=google&reason=... quando o login com Google não se completa.

@@ -30,7 +30,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { toast } from "@/components/ui/toast"
 import { api, errorMessage } from "@/lib/api"
 import { formatDate } from "@/lib/format"
-import type { Resume, User, Vacancy } from "@/lib/types"
+import type { Resume, Vacancy } from "@/lib/types"
 
 async function downloadFile(resume: Resume) {
   try {
@@ -43,13 +43,13 @@ async function downloadFile(resume: Resume) {
 export function ResumeTable({
   resumes,
   vacancies,
-  users,
+  reviewing = false,
   emptyDescription,
   onChanged,
 }: {
   resumes: Resume[] | null
   vacancies: Vacancy[]
-  users?: User[]
+  reviewing?: boolean // quem analisa: vê o nome do candidato e muda a etapa
   emptyDescription: string
   onChanged: () => void
 }) {
@@ -58,7 +58,7 @@ export function ResumeTable({
 
   const vacancyName = (id: number) => vacancies.find((v) => v.id === id)?.name ?? "Vaga removida"
   const stagesOf = (id: number) => vacancies.find((v) => v.id === id)?.stages ?? []
-  const userName = (id: number) => users?.find((u) => u.id === id)?.name ?? "Usuário removido"
+  const userName = (resume: Resume) => resume.candidate_name ?? "Usuário removido"
 
   async function changeStage(resume: Resume, stage: string) {
     try {
@@ -107,7 +107,7 @@ export function ResumeTable({
           <TableHeader>
             <TableRow>
               <TableHead>Vaga</TableHead>
-              {users && <TableHead>Candidato</TableHead>}
+              {reviewing && <TableHead>Candidato</TableHead>}
               <TableHead className="hidden sm:table-cell">Arquivo</TableHead>
               <TableHead className="hidden md:table-cell">Enviado em</TableHead>
               <TableHead>Status</TableHead>
@@ -121,7 +121,7 @@ export function ResumeTable({
             {sorted.map((resume) => (
               <TableRow key={resume.id}>
                 <TableCell className="font-medium">{vacancyName(resume.vacancy_id)}</TableCell>
-                {users && <TableCell>{userName(resume.user_id)}</TableCell>}
+                {reviewing && <TableCell>{userName(resume)}</TableCell>}
                 <TableCell className="hidden max-w-48 truncate text-muted-foreground sm:table-cell">
                   {resume.file_name}
                 </TableCell>
@@ -132,7 +132,7 @@ export function ResumeTable({
                   <StatusBadge status={resume.status} />
                 </TableCell>
                 <TableCell>
-                  {users && resume.status === "aproved" ? (
+                  {reviewing && resume.status === "aproved" ? (
                     <Select items={stagesOf(resume.vacancy_id).map((s) => ({ value: s, label: s }))} value={resume.stage} onValueChange={(value) => value && changeStage(resume, value as string)}>
                       <SelectTrigger size="sm" aria-label="Etapa do candidato">
                         <SelectValue />

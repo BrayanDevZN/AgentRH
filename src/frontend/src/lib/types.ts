@@ -27,6 +27,8 @@ export type Vacancy = {
   requirements?: string // opcional
   responsibilities?: string // opcional
   has_photo: boolean
+  company_id?: number // vagas novas sempre têm empresa; vagas antigas podem não ter
+  company_name?: string
   stages: string[] // etapas do processo seletivo; a primeira é sempre a Triagem
   expires_at?: string // opcional: depois dessa data a vaga não recebe candidaturas
   applicants?: number // número de candidaturas; só admins recebem
@@ -43,7 +45,56 @@ export type Resume = {
   status: ResumeStatus
   reason: string | null
   stage: string // etapa atual do candidato (uma das etapas da vaga)
+  candidate_name?: string // só vem para quem analisa as candidaturas
   created_at: string
+}
+
+export type SavedResume = {
+  id: number
+  title: string // o nome que o candidato escolheu
+  file_name: string
+  content_type: string
+  created_at: string
+}
+
+export type InviteStatus = "pending" | "accepted" | "declined"
+
+// Um currículo salvo que combina com uma vaga (resultado da busca de candidatos)
+export type Candidate = {
+  saved_resume_id: number
+  title: string
+  candidate_name: string | null
+  content_type: string
+  score: number // similaridade de 0 a 1
+  invite_status?: InviteStatus // só quando a empresa já convidou
+}
+
+export type CandidateDetail = {
+  saved_resume_id: number
+  title: string
+  candidate_name: string | null
+  file_name: string
+  content_type: string
+  content: string // o texto extraído do currículo
+}
+
+// Convite de uma empresa para o candidato se candidatar a uma vaga
+export type VacancyInvite = {
+  id: number
+  vacancy_id: number
+  vacancy_name: string | null
+  company_id: number | null
+  company_name: string | null
+  resume_title: string | null
+  status: InviteStatus
+  created_at: string
+  responded_at: string | null
+}
+
+export const INVITE_LABEL: Record<InviteStatus, string> = {
+  pending: "Aguardando resposta",
+  accepted: "Aceito",
+  declined: "Recusado",
 }
 
 export type SignupData = {
@@ -88,3 +139,62 @@ export type AppNotification = {
 }
 
 export type Inbox = { items: AppNotification[]; unread: number }
+
+export type RecommendationStatus = "open" | "sent" | "already" | "failed"
+
+export type Recommended = Vacancy & {
+  score: number // 0 a 1: o quanto a vaga se parece com o currículo
+  status: RecommendationStatus // sent: o currículo foi enviado agora; already: já tinha se candidatado
+  error?: string
+}
+
+export type Recommendations = { sent: number; failed: number; vacancies: Recommended[] }
+
+export type CompanyPermission = "vacancies" | "resumes" | "members" | "company"
+
+export const PERMISSION_LABEL: Record<CompanyPermission, { label: string; hint: string }> = {
+  vacancies: { label: "Vagas", hint: "Criar, editar e excluir as vagas da empresa" },
+  resumes: { label: "Candidaturas", hint: "Ver os currículos, baixar e mover os candidatos de etapa" },
+  members: { label: "Equipe", hint: "Convidar pessoas, mudar permissões e remover membros" },
+  company: { label: "Empresa", hint: "Editar os dados e a logo da empresa" },
+}
+export const ALL_PERMISSIONS = Object.keys(PERMISSION_LABEL) as CompanyPermission[]
+
+export type Company = {
+  id: number
+  name: string
+  cnpj: string // 14 dígitos
+  niche: string
+  description?: string
+  website?: string
+  location?: string
+  instagram?: string // só o nome do perfil, sem @
+  has_photo: boolean
+  members: number
+  vacancies: number
+  my_permissions?: CompanyPermission[] // só para membros (e admins)
+  is_owner?: boolean
+  created_at: string
+}
+
+export type CompanyMember = {
+  user_id: string // public id
+  name: string
+  email: string
+  owner: boolean
+  permissions: CompanyPermission[]
+  created_at: string
+}
+
+export type Invitation = {
+  id: number
+  company_id: number
+  company_name: string
+  email: string
+  permissions: CompanyPermission[]
+  created_at: string
+}
+
+export function formatCnpj(cnpj: string) {
+  return cnpj.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5")
+}

@@ -12,12 +12,8 @@ export default function AdminResumes() {
   const [filter, setFilter] = useState<Filter>("all")
   const { data, reload } = useQuery(
     async () => {
-      const [resumes, vacancies, users] = await Promise.all([
-        api.resumes.listAll(),
-        api.vacancies.list(),
-        api.admin.listUsers(),
-      ])
-      return { resumes, vacancies, users }
+      const [resumes, vacancies] = await Promise.all([api.resumes.listAll(), api.vacancies.list()])
+      return { resumes, vacancies }
     },
     { pollMs: 2000, shouldPoll: (d) => d.resumes.some((r) => r.status === "pending") },
   )
@@ -29,7 +25,7 @@ export default function AdminResumes() {
 
   return (
     <>
-      <PageHeader title="Todas as candidaturas" description="Currículos recebidos em todas as vagas." />
+      <PageHeader title="Candidaturas recebidas" description="Currículos enviados para as vagas que você pode analisar." />
       <ToggleGroup
         variant="outline"
         value={[filter]}
@@ -43,7 +39,7 @@ export default function AdminResumes() {
       <ResumeTable
         resumes={resumes}
         vacancies={data?.vacancies ?? []}
-        users={data?.users ?? []}
+        reviewing
         emptyDescription="Nenhum currículo com esse filtro."
         onChanged={reload}
       />

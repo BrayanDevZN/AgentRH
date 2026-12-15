@@ -1,17 +1,26 @@
-# RhHub completo em um comando: Postgres, Redis, Kafka, API, consumers e front.
-#   cp .env.compose.example .env   (e preencha)
+# RhHub completo e local em um comando: Postgres, Redis, Kafka, API, consumer e front.
+#   usa o .env da raiz; o que faltar nele tem um valor padrão local
 #   docker compose up --build
 # Front em http://localhost:9000 ; a API fica atrás do nginx do front, em /api (mesmo domínio, por causa dos cookies).
 name: rhhub
 
 x-backend-env: &backend-env
-  DATABASE_URL: postgresql+asyncpg://rhhub:${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD}@postgres:5432/rhhub
+  DATABASE_URL: postgresql+asyncpg://rhhub:${POSTGRES_PASSWORD:-rhhub}@postgres:5432/rhhub
   REDIS_HOST: redis
-  REDIS_PASSWORD: ${REDIS_PASSWORD:?defina REDIS_PASSWORD}
+  REDIS_PASSWORD: ${REDIS_PASSWORD:-rhhub}
   KAFKA_URL: kafka:9092
+  # A API busca e o consumer grava: o Qdrant local (em disco) só aceita um processo, então aqui é um servidor
+  QDRANT_URL: http://qdrant:6333
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+  EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-}
+  RERANKING_MODEL: ${RERANKING_MODEL:-}
   KAFKA_API_USER: rhhub
-  KAFKA_API_KEY: ${KAFKA_API_KEY:?defina KAFKA_API_KEY (32+ caracteres, letras, numeros, _ ou -)}
+  KAFKA_API_KEY: ${KAFKA_API_KEY:-rhhub_local_kafka_key_0123456789abcdef}
   ENVIRONMENT: ${ENVIRONMENT:-production}
+  # O LM Studio roda no host: de dentro do container ele é host.docker.internal, não localhost
+  LLM_BASE_URL: ${LLM_BASE_URL_DOCKER:-http://host.docker.internal:1234/v1}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+  LLM_MODEL: ${LLM_MODEL:-}
   groq_key: ${groq_key:-}
   open_ai_key: ${open_ai_key:-}
   email_user: ${email_user:-}
@@ -22,7 +31,7 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: rhhub
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rhhub}
       POSTGRES_DB: rhhub
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -34,21 +43,26 @@ services:
 
   redis:
     image: redis:7-alpine
-    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?defina REDIS_PASSWORD}", "--save", "", "--appendonly", "no"]
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-rhhub}", "--save", "", "--appendonly", "no"]
     healthcheck:
       test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 20
     environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-rhhub}
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    volumes:
+      - qdrantdata:/qdrant/storage
 
   kafka:
     build:
       context: .
       dockerfile: Dockerfile.kafka
     environment:
-      KAFKA_API_KEY: ${KAFKA_API_KEY:?defina KAFKA_API_KEY}
+      KAFKA_API_KEY: ${KAFKA_API_KEY:-rhhub_local_kafka_key_0123456789abcdef}
       KAFKA_API_USER: rhhub
       KAFKA_ADVERTISED_HOST: kafka
     volumes:
@@ -67,8 +81,9 @@ services:
     environment:
       <<: *backend-env
       JWT_SECRET: ${JWT_SECRET:-}
-      ADMIN_EMAIL: ${ADMIN_EMAIL:?defina ADMIN_EMAIL}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?defina ADMIN_PASSWORD}
+      # Opcional: sem ADMIN_EMAIL o primeiro acesso (/configurar) cria o administrador
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:9000}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       GOOGLE_OAUTH_ENABLED: ${GOOGLE_OAUTH_ENABLED:-false}
@@ -79,6 +94,7 @@ services:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
       kafka: { condition: service_healthy }
+      qdrant: { condition: service_started }
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8080/api/health || exit 1"]
       interval: 10s
@@ -93,10 +109,13 @@ services:
     environment:
       <<: *backend-env
       PORT: "8081"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
       kafka: { condition: service_healthy }
+      qdrant: { condition: service_started }
 
   front:
     build:
@@ -112,3 +131,4 @@ services:
 volumes:
   pgdata:
   kafkadata:
+  qdrantdata:

@@ -70,7 +70,7 @@ class TestStages:
 
 
 class TestAnalysisResult:
-    HTML = "<html><body><p>Olá | mundo</p></body></html>"
+    HTML = "<!DOCTYPE html><html><body><p>Olá | mundo</p></body></html>"
 
     def test_parse_e_reason(self):
         r = AnalysisResult.parse(f"aproved | Resultado  da vaga | {self.HTML}")
@@ -82,7 +82,12 @@ class TestAnalysisResult:
         assert r.decision == ResumeStatus.RECUSE
 
     @pytest.mark.parametrize("raw", [None, "", "aproved | so assunto", "talvez | a | <html></html>",
-                                     "aproved |  | <html></html>", "aproved | a | sem html"])
+                                     "aproved |  | <html></html>", "aproved | a | sem html",
+                                     "aproved | Professional subject text | <!DOCTYPE html><html><body>Olá mundo</body></html>",
+                                     "aproved | Assunto | <!DOCTYPE html><html><body>...</body></html>",
+                                     "aproved | Assunto | <html><body>Olá mundo</body></html>",
+                                     "aproved | Assunto | <!DOCTYPE html><html><body>Olá mundo</body>",
+                                     "aproved | Assunto | <!DOCTYPE html><html><body><script>x</script>Olá mundo</body></html>"])
     def test_formato_invalido(self, raw):
         with pytest.raises(ex.Unprocessable):
             AnalysisResult.parse(raw)
@@ -156,3 +161,34 @@ class TestModels:
         v = Vacancy(1, "n", "d", None, None, None, None, expires_at=NOW)
         assert v.is_expired(NOW) and not v.is_expired(NOW - timedelta(seconds=1))
         assert Vacancy(1, "n", "d", None, None, None, None).stages == stages.DEFAULT_STAGES
+
+
+class TestCompanyRules:
+    def test_cnpj(self):
+        assert rules.cnpj("11.222.333/0001-81") == "11222333000181"
+        for bad in ("11.222.333/0001-82", "123", "", None, "00000000000000", "11111111111111"):
+            with pytest.raises(ex.Invalid):
+                rules.cnpj(bad)
+
+    def test_textos_e_site(self):
+        assert rules.company_name("  Acme   Ltda ") == "Acme Ltda"
+        for bad in ("", "A", "x" * 121, None):
+            with pytest.raises(ex.Invalid):
+                rules.company_name(bad)
+        assert rules.niche(" Tecnologia ") == "Tecnologia"
+        with pytest.raises(ex.Invalid):
+            rules.niche(" ")
+        assert rules.website("https://acme.com.br/vagas") == "https://acme.com.br/vagas" and rules.website("") is None
+        for bad in ("acme.com", "ftp://x.com", "javascript:alert(1)", "https://a b.com"):
+            with pytest.raises(ex.Invalid):
+                rules.website(bad)
+        assert rules.location("  São Paulo / SP ") == "São Paulo / SP"
+
+    def test_permissoes(self):
+        from rhhub.domain.models import CompanyPermission as P
+        assert P.parse_all(["vacancies", " RESUMES "]) == {P.VACANCIES, P.RESUMES}
+        assert P.parse_all(None) == frozenset()
+        for bad in (["admin"], "vacancies", 5):
+            with pytest.raises(ex.Invalid):
+                P.parse_all(bad)
+        assert P.split(P.join({P.MEMBERS, P.COMPANY})) == {P.MEMBERS, P.COMPANY}

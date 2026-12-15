@@ -13,12 +13,13 @@ def apply(client, vacancy_id, content=PDF, name="cv.pdf"):
                                                                                          "application/pdf")})
 
 
-def test_vaga_so_a_descricao_e_obrigatoria_e_nome_unico(admin):
-    assert admin.post("/api/vacancies", json={"name": "A"}).status_code == 400
-    r = admin.post("/api/vacancies", json={"name": "A", "description": "d"})
+def test_vaga_so_a_descricao_e_obrigatoria_e_nome_unico(admin, company):
+    cid = company["id"]
+    assert admin.post("/api/vacancies", json={"companyId": cid, "name": "A"}).status_code == 400
+    r = admin.post("/api/vacancies", json={"companyId": cid, "name": "A", "description": "d"})
     assert r.status_code == 201 and r.json()["stages"] == ["Triagem", "Entrevista", "Contratado"]
     assert "requirements" not in r.json() and r.json()["applicants"] == 0
-    assert admin.post("/api/vacancies", json={"name": "A", "description": "outra"}).status_code == 409
+    assert admin.post("/api/vacancies", json={"companyId": cid, "name": "A", "description": "outra"}).status_code == 409
 
 
 def test_candidato_nao_ve_created_by_nem_applicants(admin, ana, vacancy):
@@ -31,7 +32,7 @@ def test_candidato_nao_ve_created_by_nem_applicants(admin, ana, vacancy):
 
 def test_editar_vaga_limpar_campos_e_conflito_de_nome(admin, vacancy):
     vid = vacancy["id"]
-    admin.post("/api/vacancies", json={"name": "Outra", "description": "d"})
+    admin.post("/api/vacancies", json={"companyId": vacancy["company_id"], "name": "Outra", "description": "d"})
     assert admin.patch(f"/api/vacancies/{vid}", json={"name": "Outra"}).status_code == 409
     assert admin.patch(f"/api/vacancies/{vid}", json={"description": " "}).status_code == 400
     r = admin.patch(f"/api/vacancies/{vid}", json={"requirements": "", "responsibilities": "Código"}).json()
@@ -174,13 +175,55 @@ def test_ia_fora_do_formato_mantem_pending(env, ana, vacancy):
     assert ana.get(f"/api/resumes/{rid}").json()["status"] == "pending" and env.emails.sent == []
 
 
+def test_resposta_invalida_volta_ao_comeco_e_gera_outra(env, ana, vacancy):
+    inputs = []
+    answers = iter([
+        "aproved | Professional subject text | <!DOCTYPE html><html><body>...</body></html>",  # copiou o modelo
+        "aproved | Assunto | <html><body>Olá mundo</body></html>",                            # sem DOCTYPE
+        "aproved | Seu currículo avançou | <!DOCTYPE html><html><body>Parabéns, você avançou</body></html>",
+    ])
+
+    class FlakyAi:
+        async def complete(self, system, user):
+            inputs.append(user)
+            return next(answers)
+
+    env.container.analyze.ai = FlakyAi()
+    rid = apply(ana, vacancy["id"]).json()["id"]
+    run_analysis(env, rid)
+    assert len(inputs) == 3
+    assert "FORMAT_ERROR_IN_YOUR_PREVIOUS_ANSWER" not in inputs[0]
+    assert "FORMAT_ERROR_IN_YOUR_PREVIOUS_ANSWER" in inputs[1] and "placeholder" in inputs[1]
+    assert "<!DOCTYPE html>" in inputs[2]
+    r = ana.get(f"/api/resumes/{rid}").json()
+    assert r["status"] == "aproved" and r["reason"].startswith("Seu currículo avançou")
+    (_, message), = [(a[0], a[1]) for a in env.emails.sent]
+    assert message.subject == "Seu currículo avançou"
+
+
+def test_ia_que_nunca_acerta_o_formato_para_depois_de_tres_tentativas(env, ana, vacancy):
+    calls = []
+
+    class BadAi:
+        async def complete(self, system, user):
+            calls.append(1)
+            return "aproved | Professional subject text | <!DOCTYPE html><html><body>...</body></html>"
+
+    env.container.analyze.ai = BadAi()
+    rid = apply(ana, vacancy["id"]).json()["id"]
+    from rhhub.domain import exceptions as ex
+    with pytest.raises(ex.Unprocessable):
+        run_analysis(env, rid)
+    assert len(calls) == 3 and env.emails.sent == []
+
+
 def test_a_entrada_da_ia_leva_vaga_e_candidato(env, ana, vacancy):
     prompts = []
 
     class SpyAi:
         async def complete(self, system, user):
             prompts.append((system, user))
-            return "recuse | Resultado | <html><body>Não foi desta vez</body></html>"
+            return "recuse | Resultado | <!DOCTYPE html><html><body>Não foi desta vez</body></html>"
 
     env.container.analyze.ai = SpyAi()
     rid = apply(ana, vacancy["id"], pdf_with_text("Sou cozinheira")).json()["id"]

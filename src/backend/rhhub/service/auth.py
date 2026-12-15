@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -12,6 +13,7 @@ from rhhub.domain.auth import CodePurpose, JwtService, TokenType
 from rhhub.domain.models import AuthProvider, Role, User
 
 BAD_CREDENTIALS = "E-mail ou senha incorretos."
+ALREADY_SET_UP = "O sistema já foi configurado: já existe um administrador."
 NO_ACCOUNT = "Não encontramos uma conta com esse e-mail. Crie uma conta para entrar."
 
 
@@ -43,11 +45,12 @@ class CodeSent:
 
 class AuthService:
     def __init__(self, users, hasher, jwt: JwtService, refresh_tokens, codes, composer, email_sender, google,
-                 expose_code: bool = False, clock=lambda: datetime.now(timezone.utc)):
+                 expose_code: bool = False, clock=lambda: datetime.now(timezone.utc), policy=None):
         self.users, self.hasher, self.jwt = users, hasher, jwt
         self.refresh_tokens, self.codes, self.composer = refresh_tokens, codes, composer
         self.email, self.google = email_sender, google
-        self.expose_code, self.clock = expose_code, clock
+        self.expose_code, self.clock, self.policy = expose_code, clock, policy
+        self._setup_lock = asyncio.Lock()
 
     # ---- cadastro ----
     async def request_signup_code(self, raw_name, raw_email) -> CodeSent:
@@ -56,7 +59,23 @@ class AuthService:
             raise ex.Conflict("Esse e-mail já está cadastrado.")
         return await self._send_code(CodePurpose.SIGNUP, address, name)
 
-    async def register(self, raw_name, raw_email, raw_cpf, raw_age, raw_gender, raw_password, raw_code) -> Session:
+    async def setup_required(self) -> bool:
+        """Primeiro acesso: enquanto não existe nenhum administrador, a tela de configuração está liberada."""
+        return not await self.users.exists_admin()
+
+    async def register_admin(self, raw_name, raw_email, raw_cpf, raw_age, raw_gender, raw_password, raw_code) -> Session:
+        """Cria a conta e já a torna administradora (e raiz). Só funciona enquanto não existir nenhum administrador."""
+        async with self._setup_lock:  # duas pessoas na mesma hora: só a primeira vira admin
+            if not await self.setup_required():
+                raise ex.Conflict(ALREADY_SET_UP)
+            session = await self.register(raw_name, raw_email, raw_cpf, raw_age, raw_gender, raw_password, raw_code,
+                                          role=Role.ADMIN)
+            if self.policy is not None and not self.policy.root_email:
+                self.policy.root_email = session.user.email
+            return session
+
+    async def register(self, raw_name, raw_email, raw_cpf, raw_age, raw_gender, raw_password, raw_code,
+                       role: Role = Role.USER) -> Session:
         name, address, cpf = rules.name(raw_name), rules.email(raw_email), rules.cpf(raw_cpf)
         age, gender = rules.age(raw_age), rules.gender(raw_gender)
         password, code = rules.password(raw_password), rules.code(raw_code)
@@ -67,7 +86,7 @@ class AuthService:
         await self.codes.verify(CodePurpose.SIGNUP, address, code)
         hashed = await self.hasher.hash(password)
         user = await self.users.save(User(None, uuid.uuid4(), name, address, cpf, age, gender, hashed, False,
-                                          Role.USER, AuthProvider.LOCAL, None))
+                                          role, AuthProvider.LOCAL, None))
         return await self._open_session(user)
 
     # ---- login ----
@@ -143,7 +162,18 @@ class AuthService:
     def google_authorization_url(self, state: str) -> str:
         return self.google.authorization_url(state)
 
-    async def login_with_google(self, code: str, create_if_missing: bool = True) -> Session:
+    async def setup_with_google(self, code: str) -> Session:
+        """Primeiro acesso pelo Google: a conta (nova, ou já existente com esse e-mail) vira a administradora e raiz.
+        Só funciona enquanto não existir nenhum administrador; depois responde 409."""
+        async with self._setup_lock:
+            if not await self.setup_required():
+                raise ex.Conflict(ALREADY_SET_UP)
+            session = await self.login_with_google(code, True, role=Role.ADMIN)
+            if self.policy is not None and not self.policy.root_email:
+                self.policy.root_email = session.user.email
+            return session
+
+    async def login_with_google(self, code: str, create_if_missing: bool = True, role: Role = Role.USER) -> Session:
         """Entra com a conta que já existe (pelo Google ou pelo e-mail, vinculando as duas). Se não existir, cria só
         quando create_if_missing (o cadastro com Google); no login comum dá NotFound. Contas Google não têm 2FA."""
         profile = await self.google.fetch_profile(code)
@@ -158,12 +188,14 @@ class AuthService:
             existing = await self.users.find_by_email(address)
             if existing is not None:
                 user = await self.users.save(existing.with_google_sub(profile.sub))
+        if user is not None and role == Role.ADMIN and not user.is_admin:
+            user = await self.users.save(user.with_role(Role.ADMIN))
         if user is None:
             if not create_if_missing:
                 raise ex.NotFound(NO_ACCOUNT)
             name = address.split("@")[0] if not profile.name.strip() else rules.name(profile.name)
             user = await self.users.save(User(None, uuid.uuid4(), name, address, None, None, None, None, False,
-                                              Role.USER, AuthProvider.GOOGLE, profile.sub))
+                                              role, AuthProvider.GOOGLE, profile.sub))
         return await self._open_session(user)
 
     # ---- admin raiz ----

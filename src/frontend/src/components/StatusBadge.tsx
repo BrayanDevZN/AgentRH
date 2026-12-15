@@ -6,7 +6,7 @@ import { STATUS_LABEL, type ResumeStatus } from "@/lib/types"
 export function StatusBadge({ status }: { status: ResumeStatus }) {
   if (status === "aproved") {
     return (
-      <Badge>
+      <Badge className="bg-success/15 text-success">
         <CircleCheckIcon data-icon="inline-start" />
         {STATUS_LABEL.aproved}
       </Badge>

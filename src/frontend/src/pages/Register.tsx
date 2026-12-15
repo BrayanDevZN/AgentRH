@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react"
+import { useEffect, useState, type FormEvent } from "react"
 import { Link, useNavigate } from "react-router-dom"
 import { ArrowLeftIcon } from "lucide-react"
 import { AuthLayout } from "@/components/AuthLayout"
@@ -17,7 +17,8 @@ import { GENDER_LABEL, type Gender } from "@/lib/types"
 
 const GENDER_ITEMS = Object.entries(GENDER_LABEL).map(([value, label]) => ({ value, label }))
 
-export default function Register() {
+/** `admin`: tela de primeiro acesso (/configurar). A conta criada vira administradora; se já existir um, volta ao login. */
+export default function Register({ admin = false }: { admin?: boolean }) {
   const { setUser } = useAuth()
   const navigate = useNavigate()
   const [step, setStep] = useState<"form" | "code">("form")
@@ -29,6 +30,16 @@ export default function Register() {
   const [password, setPassword] = useState("")
   const [code, setCode] = useState("")
   const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    if (!admin) return
+    api.auth
+      .setupRequired()
+      .then((required) => {
+        if (!required) navigate("/login", { replace: true })
+      })
+      .catch(() => {})
+  }, [admin, navigate])
 
   async function run(action: () => Promise<void>) {
     setBusy(true)
@@ -57,10 +68,8 @@ export default function Register() {
   function handleCode(event: FormEvent) {
     event.preventDefault()
     run(async () => {
-      const user = await api.auth.signup(
-        { name, email, cpf, age: age ? Number(age) : undefined, gender: gender ?? undefined, password },
-        code,
-      )
+      const data = { name, email, cpf, age: age ? Number(age) : undefined, gender: gender ?? undefined, password }
+      const user = admin ? await api.auth.setupAdmin(data, code) : await api.auth.signup(data, code)
       setUser(user)
       toast.add({ title: "Conta criada", description: `Bem-vindo, ${user.name}!`, type: "success" })
       navigate("/")
@@ -68,7 +77,7 @@ export default function Register() {
   }
 
   function handleGoogle() {
-    run(() => api.auth.startGoogleLogin("signup"))
+    run(() => api.auth.startGoogleLogin(admin ? "setup" : "signup"))
   }
 
   if (step === "code") {
@@ -108,13 +117,19 @@ export default function Register() {
     <AuthLayout>
       <Card className="w-full max-w-md bg-card/80 backdrop-blur">
         <CardHeader>
-          <CardTitle>Criar conta</CardTitle>
-          <CardDescription>Cadastre-se para se candidatar às vagas.</CardDescription>
+          <CardTitle>{admin ? "Criar administrador" : "Criar conta"}</CardTitle>
+          <CardDescription>
+            {admin
+              ? "Primeiro acesso: a conta criada aqui será a administradora do sistema."
+              : "Cadastre-se para se candidatar às vagas."}
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={handleForm}>
             <FieldGroup>
-              <GoogleButton onClick={handleGoogle}>Cadastrar com Google</GoogleButton>
+              <GoogleButton onClick={handleGoogle}>
+                {admin ? "Criar administrador com Google" : "Cadastrar com Google"}
+              </GoogleButton>
               <FieldSeparator>ou</FieldSeparator>
               <Field>
                 <FieldLabel htmlFor="name">Nome</FieldLabel>

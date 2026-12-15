@@ -81,4 +81,34 @@ class TestEmail:
         assert "123456" in mail.content and "<b>Ana</b>" not in mail.content and "&lt;b&gt;" in mail.content
         assert escape("a&b") == "a&amp;b"
         stage = HtmlEmailComposer().stage_changed("a@gmail.com", "Ana", "Dev", "Entrevista", 2, 3)
-        assert "etapa 2 de 3" in stage.content and stage.subject == "Sua candidatura para Dev: etapa Entrevista"
+        assert "Etapa 2 de 3" in stage.content and stage.subject == "Sua candidatura para Dev: etapa Entrevista"
+        assert "cid:brand-image" not in stage.content and stage.image is None
+
+    def test_composer_com_empresa_e_imagem(self):
+        from rhhub.domain.models import ProfilePhoto
+        logo = ProfilePhoto(b"\x89PNG\r\n\x1a\nxx", "image/png")
+        stage = HtmlEmailComposer().stage_changed("a@gmail.com", "Ana", "Dev", "Entrevista", 2, 3, "Acme <Ltda>", logo)
+        assert "cid:brand-image" in stage.content and "Acme &lt;Ltda&gt;" in stage.content and stage.image == logo.content
+        doc = "<!DOCTYPE html><html><body style='x'><p>Oi</p></body></html>"
+        result = HtmlEmailComposer().analysis_result("a@gmail.com", "Assunto", doc, "Dev", "Acme", logo)
+        assert result.content.index("Acme") < result.content.index("<p>Oi</p>") and result.image_type == "image/png"
+        assert HtmlEmailComposer().analysis_result("a@gmail.com", "A", doc, "Dev").content == doc
+
+
+class TestEnvFile:
+    def test_le_o_env_sem_sobrescrever_o_ambiente(self, tmp_path, monkeypatch):
+        from rhhub.infra.config.settings import find_env_file, load_env_file
+        (tmp_path / ".env").write_text("RH_TESTE_A=do-arquivo\nRH_TESTE_B=do-arquivo  # comentário\n")
+        monkeypatch.setenv("RH_TESTE_B", "do-ambiente")
+        monkeypatch.delenv("RH_TESTE_A", raising=False)
+        monkeypatch.setenv("ENV_FILE", str(tmp_path / ".env"))
+        import os
+        assert find_env_file() == tmp_path / ".env" and load_env_file() == tmp_path / ".env"
+        assert os.environ["RH_TESTE_A"] == "do-arquivo" and os.environ["RH_TESTE_B"] == "do-ambiente"
+        monkeypatch.delenv("RH_TESTE_A")
+
+    def test_sem_arquivo_segue_so_com_as_variaveis(self, tmp_path, monkeypatch):
+        from rhhub.infra.config.settings import Settings, load_env_file
+        monkeypatch.setenv("ENV_FILE", str(tmp_path / "nao-existe.env"))
+        monkeypatch.setenv("ADMIN_EMAIL", "x@gmail.com")
+        assert load_env_file() is None and Settings.from_env().admin_email == "x@gmail.com"

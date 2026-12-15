@@ -61,6 +61,8 @@ def _change(body: PatchRequest) -> Update:
     if body.set is None or body.value is None:
         raise ex.Invalid("Informe o campo (set) e o valor (value).")
     v = body.value
+    if body.set == "name":
+        return Update(name=_text(v))
     if body.set == "age":
         if isinstance(v, bool) or not isinstance(v, int):
             raise ex.Invalid("A idade precisa ser um número.")
@@ -86,6 +88,24 @@ async def signup_code(body: SignupCodeRequest, request: Request):
 async def signup(body: SignupRequest, request: Request, response: Response):
     c, cookies = _c(request)
     session = await c.auth.register(body.name, body.email, body.cpf, body.age, body.gender, body.password, body.code)
+    cookies.open_session(response, session)
+    return s.user_view(session.user, False)
+
+
+@router.get("/setup/status")
+async def setup_status(request: Request):
+    """Primeiro acesso: true enquanto não existe nenhum administrador (o front mostra a tela /configurar)."""
+    c, _ = _c(request)
+    return {"setup_required": await c.auth.setup_required()}
+
+
+@router.post("/setup/admin", status_code=201)
+async def setup_admin(body: SignupRequest, request: Request, response: Response):
+    """Cria a conta do primeiro administrador. Depois que existe um admin, responde 409. O código de verificação vem de
+    POST /api/sender/signup-code, como no cadastro comum."""
+    c, cookies = _c(request)
+    session = await c.auth.register_admin(body.name, body.email, body.cpf, body.age, body.gender, body.password,
+                                          body.code)
     cookies.open_session(response, session)
     return s.user_view(session.user, False)
 

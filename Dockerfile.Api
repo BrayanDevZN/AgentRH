@@ -1,13 +1,15 @@
 # API do RhHub (FastAPI): rotas /api, login, vagas e candidaturas.
 # A API só publica nas filas; quem lê é o serviço consumer (Dockerfile.Consumer).
 # Uso: docker build -f Dockerfile.Api -t rhhub-api .
-#      docker run --env-file src/backend/.env rhhub-api
+#      docker run --env-file .env rhhub-api
 FROM python:3.14-slim
 WORKDIR /app
 # curl só para o healthcheck do docker-compose
-RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HF_HOME=/app/data/hf
 COPY src/backend/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# torch (do sentence-transformers) na versão só de CPU, bem menor que a padrão
+RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
 COPY src/backend/rhhub ./rhhub
 COPY src/backend/resources ./resources
 RUN useradd --system --uid 1001 rhhub && mkdir -p /app/data && chown rhhub /app/data

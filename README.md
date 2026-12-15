@@ -23,6 +23,7 @@ Publique vagas, receba candidaturas, acompanhe cada etapa do processo seletivo e
 ![PostgreSQL](https://img.shields.io/badge/POSTGRESQL-16-4169E1?style=for-the-badge&labelColor=4169E1&logo=postgresql&logoColor=white)
 ![Redis](https://img.shields.io/badge/REDIS-7-DC382D?style=for-the-badge&labelColor=DC382D&logo=redis&logoColor=white)
 ![Kafka](https://img.shields.io/badge/KAFKA-EVENTOS-4B4B4B?style=for-the-badge&labelColor=4B4B4B&logo=apachekafka&logoColor=white)
+![LangChain](https://img.shields.io/badge/LANGCHAIN-IA-1C3C3C?style=for-the-badge&labelColor=1C3C3C&logo=langchain&logoColor=white)
 ![Groq](https://img.shields.io/badge/GROQ-IA-F55036?style=for-the-badge&labelColor=F55036&logoColor=white)
 ![Gmail](https://img.shields.io/badge/YAGMAIL-E--MAIL-EA4335?style=for-the-badge&labelColor=EA4335&logo=gmail&logoColor=white)
 ![Google](https://img.shields.io/badge/GOOGLE-OAUTH_2.0-4285F4?style=for-the-badge&labelColor=4285F4&logo=google&logoColor=white)
@@ -48,7 +49,8 @@ Publique vagas, receba candidaturas, acompanhe cada etapa do processo seletivo e
 O **RhHub** é uma plataforma de recrutamento com dois papéis:
 
 - **Candidato:** cria a conta (e-mail e senha ou Google), escolhe uma vaga, envia o currículo em PDF ou DOCX e acompanha o resultado e a etapa em que está, com avisos por e-mail e dentro do app.
-- **Administrador:** publica e edita vagas, define as etapas do processo, vê quantos candidatos cada vaga tem e move os aprovados de etapa.
+- **Empresa (qualquer pessoa logada):** cadastra uma empresa (CNPJ, nicho, logo, cidade, site), vira a dona, publica quantas vagas quiser, convida funcionários e define o que cada um pode fazer. Define as etapas do processo, vê quantos candidatos cada vaga tem e move os aprovados de etapa.
+- **Administrador do sistema:** gerencia usuários e pode agir em qualquer empresa.
 
 Quando um currículo chega, ele **não é analisado na hora da requisição**: vai para uma fila (Kafka), um consumidor extrai o texto, pergunta à IA se o candidato combina com a vaga, grava o resultado e dispara o e-mail. Assim o envio responde rápido, e uma falha da IA ou do e-mail não perde a candidatura.
 
@@ -60,11 +62,13 @@ Este repositório é a versão **Python** do RhHub: o AgentRH original (FastAPI)
 |---|---|
 | **Autenticação** | Cadastro com código por e-mail, login com e-mail e senha, **2FA opcional** por e-mail, recuperação de senha e login/cadastro com **Google**. Sessão por cookies `HttpOnly`, com renovação por refresh token |
 | **Conta** | CPF, idade e gênero obrigatórios (o Google pede num passo extra após o cadastro), foto de perfil (JPEG, PNG ou WebP até 2 MB), exclusão da conta |
-| **Vagas** | Nome único, descrição, requisitos e responsabilidades, foto de capa, **data de expiração opcional**, contador de candidatos (para admins) |
+| **Empresas** | Cadastro com **CNPJ** (validado) e nicho obrigatórios; cidade, site, Instagram, descrição e logo são opcionais. Aba **Empresas** com pesquisa por nome, nicho, cidade ou CNPJ. Uma empresa tem **n vagas**, e a vaga só pode ser criada dentro de uma empresa |
+| **Equipe e permissões** | A dona **convida funcionários** por e-mail (o convite aparece na aba Empresas, e a pessoa aceita ou recusa) e define as permissões de cada um: `vacancies` (vagas), `resumes` (candidaturas e etapas), `members` (equipe) e `company` (dados da empresa). Ninguém concede o que não tem; a dona não perde permissões nem é removida |
+| **Vagas** | Nome único dentro da empresa, descrição, requisitos e responsabilidades, foto de capa, **data de expiração opcional**, contador de candidatos (para admins) |
 | **Etapas do processo** | Por padrão *Triagem → Entrevista → Contratado*. Só a **Triagem é obrigatória**; o admin remove, troca ou acrescenta etapas |
 | **Candidaturas** | Upload validado pelo conteúdo do arquivo, uma candidatura por vaga, análise da IA em segundo plano, resultado `pending`, `aproved` ou `recuse` |
 | **Notificações** | E-mail a cada resultado e mudança de etapa, e **sino dentro do app** com contador de não lidos, lista e atalho para o assunto |
-| **Administração** | Gestão de usuários e papéis, visão de todas as candidaturas, admin raiz criado na subida |
+| **Administração** | Gestão de usuários e papéis, visão de todas as candidaturas, admin raiz criado no primeiro acesso |
 | **Segurança** | BCrypt (custo 12), JWT HS256, CORS restrito, cabeçalhos de segurança, **rate limit por IP** no Redis |
 
 ## 🏗️ Arquitetura
@@ -77,10 +81,11 @@ flowchart LR
     N -->|/api · /oauth2| API[API<br/>FastAPI]
     API --> PG[(PostgreSQL)]
     API --> R[(Redis<br/>cache · códigos · refresh · rate limit)]
-    API -->|resume.analysis · email.send| K{{Kafka}}
+    API -->|resume.analysis · email.send · vacancy.vector| K{{Kafka}}
     K --> C[Consumers<br/>análise e e-mail]
     C --> PG
-    C -->|prompt + currículo| IA[[LLM<br/>Groq / OpenAI]]
+    C -->|prompt + currículo| LC[LangChain<br/>ChatOpenAI]
+    LC --> IA[[LLM<br/>OpenAI · Groq · Ollama · qualquer base URL]]
     C -->|SMTP| M[[yagmail → Gmail]]
     API <-->|OAuth 2.0| G[[Google]]
 ```
@@ -152,6 +157,7 @@ O fluxo de uma requisição é `application` → `service` → `domain` + `infra
 
 - **Assíncrono de ponta a ponta.** FastAPI, SQLAlchemy async, asyncpg, redis.asyncio e aiokafka: nenhum acesso a I/O bloqueia o servidor. O BCrypt e o envio SMTP do yagmail (CPU e rede síncronas) rodam em threads separadas.
 - **Análise assíncrona.** Kafka desacopla o envio da análise e do e-mail; há reenfileiramento de pendentes e DLQ.
+- **Vagas no Qdrant.** Criar, editar ou excluir uma vaga (ou uma empresa) publica um evento em `vacancy.vector`; o consumer gera o embedding de *nome + descrição* e grava o ponto (payload com `vacancy_id`, `name` e `description`) ou o apaga pelo `vacancy_id`. Ao subir, o consumer acerta o Qdrant com o banco, o que também indexa as vagas que já existiam.
 - **Banco duplo.** PostgreSQL em produção e SQLite para rodar sem infraestrutura; as tabelas são criadas na subida e **colunas novas são migradas automaticamente** em bancos já existentes.
 - **Tokens fora do alcance do JavaScript.** Sessão em cookies `HttpOnly` + `Secure` + `SameSite`; o cookie do login com Google é `Lax`, porque o navegador descarta `Strict` numa volta vinda de outro site.
 - **Sem vazamento de segredos.** Erros do Google e do servidor chegam à tela só como código curto, nunca com a mensagem interna.
@@ -180,6 +186,11 @@ As leituras mais repetidas passam por um cache no Redis. É o padrão **cache-as
 erDiagram
     USERS ||--o{ RESUMES : envia
     USERS ||--o{ NOTIFICATIONS : recebe
+    USERS ||--o{ COMPANY_MEMBERS : participa
+    COMPANIES ||--o{ COMPANY_MEMBERS : tem
+    COMPANIES ||--o{ COMPANY_INVITATIONS : convida
+    COMPANIES ||--o{ VACANCIES : publica
+    COMPANIES ||--o| COMPANY_PHOTOS : tem
     USERS ||--o| USER_PHOTOS : tem
     VACANCIES ||--o{ RESUMES : recebe
     VACANCIES ||--o| VACANCY_PHOTOS : tem
@@ -191,8 +202,19 @@ erDiagram
         string role "user | admin"
         string provider "local | google"
     }
+    COMPANIES {
+        bigint id PK
+        string name UK
+        string cnpj UK
+        string niche
+    }
+    COMPANY_MEMBERS {
+        boolean owner
+        string permissions "vacancies, resumes, members, company"
+    }
     VACANCIES {
         bigint id PK
+        bigint company_id FK
         string name UK
         text stages "uma por linha"
         timestamp expires_at "opcional"
@@ -213,15 +235,40 @@ erDiagram
 
 Apagar um usuário ou uma vaga apaga, em cascata, as candidaturas, fotos e avisos ligados a eles. A tabela `dead_letters` guarda as mensagens que esgotaram as tentativas (única por tópico, partição e offset).
 
+### Primeiro acesso: criando o administrador
+
+Sem `ADMIN_EMAIL`, o sistema sobe sem administrador. Enquanto não existir um, a tela de login leva direto para
+**`/configurar`**, que é o cadastro normal (e-mail confirmado por código) só que a conta criada **vira administradora e
+raiz**. Depois disso a configuração fecha: `GET /api/setup/status` passa a responder `{"setup_required": false}` e
+`POST /api/setup/admin` responde `409`, então ninguém consegue criar um segundo admin por essa rota. Novos admins só
+são promovidos pelo raiz, em `/admin/usuarios`.
+
+### IA com LangChain
+
+A comunicação com o modelo passa pelo **LangChain** (`ChatOpenAI`, em `infra/llm/providers.py`): o serviço de análise monta
+duas mensagens (sistema = prompt de triagem, humano = vaga + currículo) e chama `ainvoke`. Como o cliente fala o protocolo
+da OpenAI, **trocar de modelo ou de provedor é só configuração**:
+
+| Quero usar | Configuração |
+|---|---|
+| Ollama local, sem chave | `LLM_BASE_URL=http://localhost:11434/v1` e `LLM_MODEL=llama3` |
+| OpenRouter, vLLM, LM Studio ou outro | `LLM_BASE_URL=<url>/v1`, `LLM_MODEL=<modelo>` e, se pedir, `LLM_API_KEY` |
+| OpenAI | `open_ai_key` (ou `LLM_BASE_URL=https://api.openai.com/v1` + `LLM_API_KEY`) |
+| Groq | `groq_key` |
+
+Ordem de escolha: `LLM_BASE_URL` → `OPENAI_API_KEY` → `GROQ_API_KEY`. Sem nenhuma das três, a análise falha com uma
+mensagem clara e a candidatura continua `pending`. Erros 429 e falhas transitórias são repetidos pelo cliente (2 vezes,
+respeitando o `Retry-After`).
+
 ## 🧰 Tecnologias
 
 | Camada | Tecnologias |
 |---|---|
-| **Back end** | Python 3.14, FastAPI, SQLAlchemy 2 async (SQL puro), asyncpg, aiosqlite, redis-py asyncio, aiokafka, httpx |
+| **Back end** | Python 3.14, FastAPI, SQLAlchemy 2 async (SQL puro), asyncpg, aiosqlite, redis-py asyncio, aiokafka, httpx, LangChain |
 | **Documentos** | pypdf (PDF) e python-docx (DOCX) para extrair o texto do currículo |
 | **Front end** | React 19, TypeScript, Vite 8, Tailwind CSS 4, React Router 7, Base UI + componentes no estilo shadcn/ui, lucide-react, Three.js (`@react-three/fiber` e `drei`) na cena 3D do login |
-| **Dados** | PostgreSQL 16, Redis 7 (códigos de verificação, refresh tokens, rate limit e **cache-aside** das leituras), Apache Kafka (tópicos `resume.analysis` e `email.send`) |
-| **IA** | Qualquer provedor compatível com a API da OpenAI: Groq (`openai/gpt-oss-120b`) por padrão ou OpenAI (`gpt-4o-mini`). O prompt de triagem fica em `src/backend/resources/prompt/resume_analysis.md` |
+| **Dados** | PostgreSQL 16, Redis 7 (códigos de verificação, refresh tokens, rate limit e **cache-aside** das leituras), Apache Kafka (tópicos `resume.analysis`, `email.send` e `vacancy.vector`), Qdrant (vetores das vagas) |
+| **IA** | **LangChain** (`langchain-openai`, `ChatOpenAI`) falando com qualquer servidor compatível com a API da OpenAI: OpenAI, Groq, Ollama, vLLM, LM Studio, OpenRouter… Aceita **base URL** e **chave de API opcional**. O prompt de triagem fica em `src/backend/resources/prompt/resume_analysis.md` |
 | **E-mail** | yagmail (SMTP do Gmail com senha de app); templates HTML em `src/backend/resources/templates` |
 | **Autenticação** | BCrypt, JWT, Google OAuth 2.0, 2FA por e-mail |
 | **Infra** | Docker e Docker Compose, nginx, Railway, GitHub Actions |
@@ -250,10 +297,9 @@ AgentRH/
 │           └── lib/                # api.ts (cliente HTTP), auth, tipos, formatação
 ├── tests/                          # unit, integration e functional (pytest)
 ├── Dockerfile · Dockerfile.Api · Dockerfile.Consumer · Dockerfile.kafka · Dockerfile.front
-├── docker-compose.yml              # Postgres, Redis, Kafka, API, consumer e front
+├── compose.yml                     # Postgres, Redis, Kafka, API, consumer e front
 ├── railway.*.json                  # configuração de cada serviço no Railway
-├── .github/                        # CI, templates de PR e issue, dependabot, CODEOWNERS
-└── DOCUMENTACAO.md                 # contrato da API (rotas, regras, variáveis)
+└── .github/                        # CI, templates de PR e issue, dependabot, CODEOWNERS
 ```
 
 ## 🚀 Como rodar
@@ -277,7 +323,7 @@ Back end (Python 3.14):
 ```bash
 python -m venv .venv
 .venv/bin/pip install -r src/backend/requirements-dev.txt
-cp src/backend/.env.example src/backend/.env      # preencha
+cp src/backend/.env.example .env                  # na raiz do projeto; preencha
 
 cd src/backend
 ../../.venv/bin/uvicorn rhhub.main:app --reload   # API
@@ -292,17 +338,24 @@ npm ci
 npm run dev
 ```
 
+O back end lê o **`.env` da raiz do projeto** (procura subindo as pastas; `ENV_FILE=/caminho/.env` aponta outro). Se o arquivo não existir, usa só as variáveis do ambiente, e uma variável já definida no ambiente sempre vence a do arquivo. Nos containers não há `.env`: o compose injeta as variáveis.
+
 Sem `DATABASE_URL` a API usa SQLite. Sem Redis ela segue funcionando, sem cache, mas os códigos de verificação por e-mail dependem dele.
 
 ### Variáveis de ambiente principais
 
 | Variável | Para que serve |
 |---|---|
-| `ADMIN_EMAIL` · `ADMIN_PASSWORD` | Admin raiz, criado na subida (o e-mail precisa ser `@gmail.com`) |
+| `ADMIN_EMAIL` · `ADMIN_PASSWORD` | **Opcionais.** Se definidos, criam o admin raiz na subida. Sem eles, o primeiro acesso cria o administrador (veja abaixo) |
 | `JWT_SECRET` | Segredo dos tokens (32+ caracteres) |
 | `DATABASE_URL` · `REDIS_HOST` · `REDIS_PORT` · `REDIS_PASSWORD` · `KAFKA_URL` | Conexões. `DATABASE_URL` no formato `postgresql+asyncpg://…`; sem ela, a API usa SQLite (`SQLITE_PATH`) |
+| `QDRANT_URL` · `QDRANT_KEY` | Servidor Qdrant e chave (opcional). **Sem `QDRANT_URL` o Qdrant roda local, em disco** (`QDRANT_PATH`, padrão `./data/qdrant`) e a collection (`QDRANT_COLLECTION`, padrão `vacancies`) é criada se não existir. O modo local aceita um processo só: quem grava é o consumer |
+| `EMBEDDING_MODEL` · `EMBEDDING_DIMENSION` | Modelo do sentence-transformers, carregado ao iniciar. Vazio: `paraphrase-multilingual-MiniLM-L12-v2` (384). Em outro modelo, a dimensão vem do próprio modelo; se você definir uma que não bate, o app avisa |
+| `RERANKING_MODEL` | Cross-encoder que ordena os candidatos da recomendação (a porcentagem mostrada é a similaridade real do vetor) (vazio: `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`; `none` desliga). Carregado ao iniciar |
+| `KAFKA_VECTOR_TOPIC` | Tópico dos eventos de vaga para o Qdrant (padrão `vacancy.vector`) |
 | `KAFKA_API_USER` · `KAFKA_API_KEY` | Autenticação SASL/PLAIN do Kafka (chave de 32+ caracteres) |
-| `groq_key` ou `open_ai_key` | Chave do provedor de IA (a OpenAI tem prioridade) |
+| `LLM_BASE_URL` · `LLM_API_KEY` · `LLM_MODEL` | IA via LangChain: URL base de qualquer servidor compatível com a OpenAI. **A chave é opcional** (Ollama, vLLM e LM Studio locais não pedem). Tem prioridade sobre as chaves abaixo |
+| `groq_key` ou `open_ai_key` | Atalhos para Groq e OpenAI quando `LLM_BASE_URL` não está definida (a OpenAI tem prioridade) |
 | `email_user` · `password_user` | Conta Gmail e senha de app usadas pelo yagmail |
 | `GOOGLE_OAUTH_ENABLED` · `GOOGLE_CLIENT_ID` · `GOOGLE_CLIENT_SECRET` · `GOOGLE_REDIRECT_URI` | Login com Google (desligado por padrão) |
 | `FRONTEND_URL` | Origem liberada no CORS e destino do retorno do Google |
@@ -311,7 +364,7 @@ Sem `DATABASE_URL` a API usa SQLite. Sem Redis ela segue funcionando, sem cache,
 | `CACHE_ENABLED` | `false` desliga o cache Redis das leituras (padrão: ligado) |
 | `ENVIRONMENT` | `test` mostra os códigos na resposta, troca a IA por uma resposta fixa e não envia e-mail |
 
-A lista completa, com exemplos, está em [`src/backend/.env.example`](src/backend/.env.example) e na [`DOCUMENTACAO.md`](DOCUMENTACAO.md).
+A lista completa, com exemplos, está em [`src/backend/.env.example`](src/backend/.env.example).
 
 ## 🧪 Testes
 
@@ -356,9 +409,8 @@ Front e API precisam responder **no mesmo domínio** (via proxy do nginx), porqu
 
 | Documento | Conteúdo |
 |---|---|
-| [`DOCUMENTACAO.md`](DOCUMENTACAO.md) | Arquitetura detalhada, modelo de dados, fluxos de autenticação, **todas as rotas**, regras de validação e variáveis de ambiente. Foi escrita na versão Java; o contrato é o mesmo aqui |
 | [`src/backend/.env.example`](src/backend/.env.example) | Todas as variáveis do back end, comentadas |
-| [`.env.compose.example`](.env.compose.example) | Variáveis do `docker-compose.yml` |
+| [`.env.compose.example`](.env.compose.example) | Variáveis do `compose.yml` |
 
 ## 👥 Autoria
 

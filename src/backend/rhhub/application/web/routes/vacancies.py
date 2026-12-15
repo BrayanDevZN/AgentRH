@@ -10,6 +10,7 @@ router = APIRouter(prefix="/api/vacancies")
 
 
 class VacancyRequest(BaseModel):
+    companyId: int | None = None
     name: str | None = None
     description: str | None = None
     requirements: str | None = None
@@ -23,21 +24,31 @@ def _svc(request: Request):
 
 
 @router.get("")
-async def list_vacancies(request: Request):
+async def list_vacancies(request: Request, companyId: str | None = None):
     actor = await request.app.state.actor(request)
-    return [s.vacancy_view(v, actor.is_admin) for v in await _svc(request).list()]
+    company = s.parse_id(companyId, "Empresa") if companyId is not None else None
+    return [s.vacancy_view(v, await _sees_admin_fields(request, actor, v)) for v in await _svc(request).list(company)]
+
+
+async def _sees_admin_fields(request: Request, actor, vacancy) -> bool:
+    """created_by e applicants só para quem gerencia a vaga: admin do sistema ou quem tem `vacancies` na empresa."""
+    if actor.is_admin:
+        return True
+    from rhhub.domain.models import CompanyPermission
+    return await request.app.state.container.access.can(actor, vacancy.company_id, CompanyPermission.VACANCIES)
 
 
 @router.get("/{id}")
 async def get_vacancy(id: str, request: Request):
     actor = await request.app.state.actor(request)
-    return s.vacancy_view(await _svc(request).get(s.parse_id(id, "Id")), actor.is_admin)
+    vacancy = await _svc(request).get(s.parse_id(id, "Id"))
+    return s.vacancy_view(vacancy, await _sees_admin_fields(request, actor, vacancy))
 
 
 @router.post("", status_code=201)
 async def create(body: VacancyRequest, request: Request):
     actor = await request.app.state.actor(request)
-    v = await _svc(request).create(actor, body.name, body.description, body.requirements, body.responsibilities,
+    v = await _svc(request).create(actor, body.companyId, body.name, body.description, body.requirements, body.responsibilities,
                                    body.stages, body.expiresAt)
     return s.vacancy_view(v, True)
 

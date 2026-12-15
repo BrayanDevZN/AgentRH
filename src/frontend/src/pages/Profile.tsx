@@ -33,6 +33,7 @@ const GENDER_ITEMS = Object.entries(GENDER_LABEL).map(([value, label]) => ({ val
 function PersonalData() {
   const user = useCurrentUser()
   const { setUser } = useAuth()
+  const [name, setName] = useState(user.name)
   const [cpf, setCpf] = useState("")
   const [age, setAge] = useState(user.age ? String(user.age) : "")
   const [gender, setGender] = useState<Gender | null>(user.gender)
@@ -43,6 +44,7 @@ function PersonalData() {
     setBusy(true)
     try {
       let updated = user
+      if (name.trim() && name.trim() !== user.name) updated = await api.users.update("name", name.trim())
       // Contas do Google nascem sem CPF: ele pode ser informado uma única vez.
       if (!user.cpf && cpf.trim()) updated = await api.users.update("cpf", cpf.trim())
       if (age && Number(age) !== user.age) updated = await api.users.update("age", Number(age))
@@ -61,14 +63,20 @@ function PersonalData() {
       <form onSubmit={handleSubmit} className="flex flex-col gap-6">
         <CardHeader>
           <CardTitle>Dados pessoais</CardTitle>
-          <CardDescription>Nome e e-mail não podem ser alterados. O CPF só pode ser informado uma vez.</CardDescription>
+          <CardDescription>Você pode mudar seu nome quando quiser. O e-mail não pode ser alterado e o CPF só pode ser informado uma vez.</CardDescription>
         </CardHeader>
         <CardContent>
           <FieldGroup>
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field data-disabled>
+              <Field>
                 <FieldLabel htmlFor="profile-name">Nome</FieldLabel>
-                <Input id="profile-name" value={user.name} disabled />
+                <Input
+                  id="profile-name"
+                  autoComplete="name"
+                  maxLength={120}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                />
               </Field>
               <Field data-disabled>
                 <FieldLabel htmlFor="profile-email">E-mail</FieldLabel>

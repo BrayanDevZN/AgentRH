@@ -16,15 +16,15 @@ from rhhub.infra.google.client import LoginFailure
 
 log = logging.getLogger(__name__)
 router = APIRouter()
-SIGNUP, LOGIN = "signup", "login"
+SIGNUP, LOGIN, SETUP = "signup", "login", "setup"
 
 
 @router.get("/oauth2/authorization/google")
 async def start(request: Request, mode: str | None = None):
-    """?mode=signup cria a conta se ela não existir; sem isso, ou com mode=login, só entra quem já tem conta. O modo
+    """?mode=setup cria o primeiro administrador (só enquanto não existe nenhum); ?mode=signup cria a conta se ela não existir; sem isso, ou com mode=login, só entra quem já tem conta. O modo
     viaja no state (signup.xxxx / login.xxxx), que o cookie confere na volta."""
     c, cookies = request.app.state.container, request.app.state.cookies
-    state = (SIGNUP if mode == "signup" else LOGIN) + "." + secrets.token_urlsafe(24)
+    state = (mode if mode in (SIGNUP, SETUP) else LOGIN) + "." + secrets.token_urlsafe(24)
     url = c.auth.google_authorization_url(state)  # 404 se estiver desligado
     response = RedirectResponse(url, status_code=302)
     cookies.state(response, state)
@@ -55,7 +55,10 @@ async def callback(request: Request, code: str | None = None, state: str | None 
         log.warning("Login com Google recusado: o Google voltou sem code")
         return failed("no_code")
     try:
-        session = await c.auth.login_with_google(code, state.startswith(SIGNUP + "."))
+        if state.startswith(SETUP + "."):
+            session = await c.auth.setup_with_google(code)
+        else:
+            session = await c.auth.login_with_google(code, state.startswith(SIGNUP + "."))
     except Exception as failure:  # noqa: BLE001 - qualquer falha vira um código curto para a tela de login
         reason = reason_of(failure)
         log.warning("Login com Google recusado (%s): %s", reason, failure)
@@ -70,6 +73,8 @@ def reason_of(failure: BaseException) -> str:
     """Código curto do motivo (sem dado sensível): erro do Google, not_gmail, e-mail não verificado ou server_error."""
     if isinstance(failure, LoginFailure):
         return failure.reason
+    if isinstance(failure, ex.Conflict):
+        return "already_set_up"
     if isinstance(failure, ex.NotFound):
         return "no_account"
     if isinstance(failure, ex.Forbidden):

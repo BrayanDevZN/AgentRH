@@ -109,3 +109,93 @@ def vacancy_description(raw: str | None) -> str:
     if len(value) > VACANCY_DESCRIPTION_MAX:
         raise ex.Invalid(f"A descrição pode ter no máximo {VACANCY_DESCRIPTION_MAX} caracteres.")
     return value
+
+
+COMPANY_NAME_MAX = 120
+COMPANY_TEXT_MAX = 2000
+WEBSITE_MAX = 255
+
+
+def company_name(raw: str | None) -> str:
+    if raw is None or not raw.strip():
+        raise ex.Invalid("Informe o nome da empresa.")
+    value = " ".join(raw.split())
+    if len(value) < 2:
+        raise ex.Invalid("O nome da empresa precisa ter pelo menos 2 caracteres.")
+    if len(value) > COMPANY_NAME_MAX:
+        raise ex.Invalid(f"O nome da empresa pode ter no máximo {COMPANY_NAME_MAX} caracteres.")
+    return value
+
+
+def company_description(raw: str | None) -> str | None:
+    if raw is None or not raw.strip():
+        return None
+    value = raw.strip()
+    if len(value) > COMPANY_TEXT_MAX:
+        raise ex.Invalid(f"A descrição da empresa pode ter no máximo {COMPANY_TEXT_MAX} caracteres.")
+    return value
+
+
+def website(raw: str | None) -> str | None:
+    """Site opcional: precisa começar com http:// ou https://."""
+    if raw is None or not raw.strip():
+        return None
+    value = raw.strip()
+    if len(value) > WEBSITE_MAX or not re.fullmatch(r"https?://[^\s/$.?#][^\s]*", value, re.IGNORECASE):
+        raise ex.Invalid("O site precisa começar com http:// ou https://.")
+    return value
+
+
+NICHE_MAX = 80
+LOCATION_MAX = 120
+
+
+def cnpj(raw: str | None) -> str:
+    """CNPJ com 14 dígitos e dígitos verificadores corretos; aceita a máscara 00.000.000/0000-00."""
+    digits = re.sub(r"\D", "", raw or "")
+    if len(digits) != 14:
+        raise ex.Invalid("O CNPJ precisa ter 14 dígitos.")
+    if len(set(digits)) == 1 or not _cnpj_check_digits_ok(digits):
+        raise ex.Invalid("CNPJ inválido.")
+    return digits
+
+
+def _cnpj_check_digits_ok(digits: str) -> bool:
+    def digit(base: str) -> int:
+        weights = [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2][-len(base):]
+        total = sum(int(d) * w for d, w in zip(base, weights))
+        rest = total % 11
+        return 0 if rest < 2 else 11 - rest
+
+    first = digit(digits[:12])
+    return first == int(digits[12]) and digit(digits[:13]) == int(digits[13])
+
+
+def niche(raw: str | None) -> str:
+    if raw is None or not raw.strip():
+        raise ex.Invalid("Informe o nicho da empresa (ex.: Tecnologia, Saúde, Varejo).")
+    value = " ".join(raw.split())
+    if len(value) > NICHE_MAX:
+        raise ex.Invalid(f"O nicho pode ter no máximo {NICHE_MAX} caracteres.")
+    return value
+
+
+def instagram(raw: str | None) -> str | None:
+    """Instagram opcional: aceita @perfil, perfil ou o link do perfil; guarda só o nome do perfil."""
+    if raw is None or not raw.strip():
+        return None
+    value = raw.strip()
+    match = re.fullmatch(r"(?:https?://)?(?:www\.)?instagram\.com/([^/?#\s]+)/?(?:[?#].*)?", value, re.IGNORECASE)
+    handle = (match.group(1) if match else value).lstrip("@")
+    if not re.fullmatch(r"[A-Za-z0-9._]{1,30}", handle):
+        raise ex.Invalid("Instagram inválido. Use @perfil ou o link do perfil.")
+    return handle
+
+
+def location(raw: str | None) -> str | None:
+    if raw is None or not raw.strip():
+        return None
+    value = " ".join(raw.split())
+    if len(value) > LOCATION_MAX:
+        raise ex.Invalid(f"A localização pode ter no máximo {LOCATION_MAX} caracteres.")
+    return value

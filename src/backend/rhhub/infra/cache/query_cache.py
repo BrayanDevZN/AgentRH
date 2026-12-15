@@ -90,7 +90,8 @@ def decode_user(d: dict) -> User:
 
 def decode_vacancy(d: dict) -> Vacancy:
     return Vacancy(d["id"], d["name"], d["description"], d["requirements"], d["responsibilities"], d["created_by"],
-                   _dt(d["created_at"]), d["has_photo"], tuple(d["stages"]), _dt(d["expires_at"]), d["applicants"])
+                   _dt(d["created_at"]), d["has_photo"], tuple(d["stages"]), _dt(d["expires_at"]), d["applicants"],
+                   d.get("company_id"), d.get("company_name"))
 
 
 def decode_notification(d: dict) -> Notification:

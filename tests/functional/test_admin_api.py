@@ -8,7 +8,7 @@ def test_admin_raiz_criado_na_subida(env, admin):
 
 def test_candidato_nao_acessa_a_administracao(ana):
     assert ana.get("/api/admin/users").status_code == 403
-    assert ana.post("/api/vacancies", json={"name": "X", "description": "d"}).status_code == 403
+    assert ana.post("/api/vacancies", json={"name": "X", "description": "d"}).status_code == 400  # sem empresa
     assert ana.get("/api/resumes").status_code == 403
 
 

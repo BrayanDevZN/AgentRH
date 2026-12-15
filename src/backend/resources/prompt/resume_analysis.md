@@ -265,6 +265,8 @@ Use a clean corporate visual style:
 - Keep the visual treatment consistent from header to footer and ensure that decoration never competes with the decision explanation.
 - Add meaningful accessibility attributes when applicable.
 
+The platform automatically adds a banner with the company's logo and name above your document. Do not create your own logo, company banner, or company name header, and do not write any company name unless it appears in the supplied inputs.
+
 Do not use:
 
 - JavaScript or event handlers.
@@ -310,11 +312,17 @@ Do not return JSON, a JSON object, a JSON array, a Python dictionary, YAML, XML 
 
 Do not use the vertical bar character inside the subject text or body HTML. The two structural separators must be the only vertical bar characters in the entire response.
 
-The two valid structural forms are:
+The two valid structural forms are shown below. Everything inside angle brackets is a description of what you must write yourself, never text to copy:
 
-aproved | Professional subject text | <!DOCTYPE html><html>...</html>
+aproved | <the subject you wrote for this candidate> | <the complete HTML document you wrote for this candidate>
 
-recuse | Professional subject text | <!DOCTYPE html><html>...</html>
+recuse | <the subject you wrote for this candidate> | <the complete HTML document you wrote for this candidate>
+
+Never copy a placeholder or an example. A subject such as "Professional subject text", a body such as `<html>...</html>`, or a body made only of dots is a failure. The subject must be a real sentence about this candidate's application, and the HTML must contain the full written message (greeting, decision, explanation, strengths or development points, closing and signature).
+
+# Final reminder
+
+Your whole answer is one line of text: the decision, ` | `, a real subject you wrote, ` | `, and a long, fully written HTML email for this specific candidate and vacancy. Write the real content. Do not leave placeholders, ellipses or empty sections.
 
 # Silent final validation
 

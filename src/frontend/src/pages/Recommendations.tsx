@@ -1,0 +1,328 @@
+import { useEffect, useState, type FormEvent } from "react"
+import { Link } from "react-router-dom"
+import { CalendarIcon, CheckCircle2Icon, EyeIcon, FileTextIcon, SparklesIcon, TriangleAlertIcon, UploadIcon } from "lucide-react"
+import { PageHeader } from "@/components/PageHeader"
+import { SavedResumeForm } from "@/components/SavedResumeForm"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Skeleton } from "@/components/ui/skeleton"
+import { Spinner } from "@/components/ui/spinner"
+import { toast } from "@/components/ui/toast"
+import { api, errorMessage } from "@/lib/api"
+import { formatDate } from "@/lib/format"
+import type { Recommendations, Recommended, SavedResume } from "@/lib/types"
+
+/** Faixa da similaridade: o cosseno do vetor raramente passa de 70%, então 60% já é uma ótima combinação. */
+function band(percent: number) {
+  if (percent >= 60) return { label: "Ótima combinação", text: "text-success", bar: "bg-success" }
+  if (percent >= 45) return { label: "Boa combinação", text: "text-primary", bar: "bg-primary" }
+  return { label: "Combinação razoável", text: "text-warning", bar: "bg-warning" }
+}
+
+function ScoreBar({ score }: { score: number }) {
+  const percent = Math.max(0, Math.min(100, Math.round(score * 100)))
+  const tone = band(percent)
+  return (
+    <div className="flex flex-col gap-1.5" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-label="Similaridade com o currículo">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className={`text-xs font-medium ${tone.text}`}>{tone.label}</span>
+        <span className={`text-lg font-semibold leading-none tabular-nums ${tone.text}`}>
+          {percent}
+          <span className="text-xs font-medium">%</span>
+        </span>
+      </div>
+      <div className="h-2 overflow-hidden rounded-full bg-muted">
+        <div className={`h-full rounded-full ${tone.bar} transition-[width] duration-700 ease-out`} style={{ width: `${Math.max(percent, 3)}%` }} />
+      </div>
+    </div>
+  )
+}
+
+function Section({ title, text }: { title: string; text?: string }) {
+  if (!text) return null
+  return (
+    <div className="flex flex-col gap-1">
+      <h4 className="text-sm font-semibold">{title}</h4>
+      <p className="whitespace-pre-line text-sm text-muted-foreground">{text}</p>
+    </div>
+  )
+}
+
+function StatusBadge({ item }: { item: Recommended }) {
+  if (item.status === "sent") return <Badge className="bg-success/15 text-success"><CheckCircle2Icon /> Currículo enviado</Badge>
+  if (item.status === "already") return <Badge variant="secondary">Você já se candidatou</Badge>
+  if (item.status === "failed") {
+    return <Badge variant="destructive" title={item.error}><TriangleAlertIcon /> Não enviado</Badge>
+  }
+  return null
+}
+
+export default function RecommendationsPage() {
+  const [saved, setSaved] = useState<SavedResume[] | null>(null)
+  const [selected, setSelected] = useState<number | null>(null)
+  const [creating, setCreating] = useState(false)
+  const [applyToAll, setApplyToAll] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [applying, setApplying] = useState<number | null>(null)
+  const [result, setResult] = useState<Recommendations | null>(null)
+  const [viewing, setViewing] = useState<Recommended | null>(null)
+
+  // Os currículos vêm dos salvos. Sem nenhum, a página já pede para cadastrar o primeiro.
+  useEffect(() => {
+    api.savedResumes
+      .list()
+      .then((list) => {
+        setSaved(list)
+        setSelected(list[0]?.id ?? null)
+        setCreating(list.length === 0)
+      })
+      .catch((error) => toast.add({ title: "Erro", description: errorMessage(error), type: "error" }))
+  }, [])
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault()
+    if (selected === null) return
+    setBusy(true)
+    try {
+      const found = await api.recommendations.find(selected, applyToAll)
+      found.vacancies.sort((a, b) => b.score - a.score) // da mais para a menos parecida
+      setResult(found)
+      if (applyToAll && found.sent > 0) {
+        toast.add({
+          title: `Currículo enviado para ${found.sent} ${found.sent === 1 ? "vaga" : "vagas"}`,
+          description: "A IA está analisando. Acompanhe em Minhas candidaturas.",
+          type: "success",
+        })
+      }
+      if (found.failed > 0) {
+        toast.add({ title: `${found.failed} candidatura(s) não foram enviadas`, description: "Veja os avisos nas vagas.", type: "error" })
+      }
+    } catch (error) {
+      toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function applyTo(item: Recommended) {
+    if (selected === null) return
+    setApplying(item.id)
+    try {
+      await api.resumes.create(item.id, selected)
+      setResult((current) =>
+        current && {
+          ...current,
+          sent: current.sent + 1,
+          vacancies: current.vacancies.map((v) => (v.id === item.id ? { ...v, status: "sent" } : v)),
+        },
+      )
+      toast.add({ title: "Currículo enviado", description: item.name, type: "success" })
+    } catch (error) {
+      toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
+    } finally {
+      setApplying(null)
+    }
+  }
+
+  return (
+    <>
+      <PageHeader
+        title="Vagas para você"
+        description="Escolha um dos seus currículos salvos e veja as vagas que mais combinam com ele. Nada é enviado para as empresas sem a sua escolha."
+      />
+
+      <Card>
+        <CardContent>
+          {saved === null ? (
+            <Skeleton className="h-24 rounded-lg" />
+          ) : creating ? (
+            <div className="flex flex-col gap-3">
+              <p className="text-sm text-muted-foreground">
+                {saved.length === 0
+                  ? "Você ainda não tem currículos salvos. Cadastre o primeiro para achar vagas."
+                  : "Cadastre um novo currículo."}
+              </p>
+              <SavedResumeForm
+                onSaved={(created) => {
+                  setSaved([created, ...saved])
+                  setSelected(created.id)
+                  setCreating(false)
+                  setResult(null)
+                }}
+                onCancel={saved.length > 0 ? () => setCreating(false) : undefined}
+              />
+            </div>
+          ) : (
+            <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+              <Field>
+                <FieldLabel htmlFor="recommend-resume">Currículo</FieldLabel>
+                <Select
+                  items={saved.map((r) => ({ value: String(r.id), label: r.title }))}
+                  value={selected === null ? null : String(selected)}
+                  onValueChange={(value) => {
+                    setSelected(value ? Number(value) : null)
+                    setResult(null)
+                  }}
+                >
+                  <SelectTrigger id="recommend-resume" className="w-full">
+                    <SelectValue placeholder="Escolha um currículo" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {saved.map((r) => (
+                        <SelectItem key={r.id} value={String(r.id)}>
+                          {r.title}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <FieldDescription>
+                  Nada é enviado para as empresas sem a sua escolha.{" "}
+                  <button type="button" className="underline underline-offset-2" onClick={() => setCreating(true)}>
+                    Cadastrar outro currículo
+                  </button>
+                </FieldDescription>
+              </Field>
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-sm hover:bg-muted/50">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 size-4 accent-primary"
+                  checked={applyToAll}
+                  onChange={(e) => setApplyToAll(e.target.checked)}
+                />
+                <span>
+                  <span className="font-medium">Enviar meu currículo para todas as vagas encontradas</span>
+                  <span className="block text-xs text-muted-foreground">
+                    Assim que as vagas forem achadas, o currículo já é enviado para cada uma (menos as que você já se
+                    candidatou). Cada empresa recebe a sua candidatura.
+                  </span>
+                </span>
+              </label>
+              <Button type="submit" className="self-start" disabled={busy || selected === null}>
+                {busy ? <Spinner data-icon="inline-start" /> : applyToAll ? <UploadIcon data-icon="inline-start" /> : <SparklesIcon data-icon="inline-start" />}
+                {applyToAll ? "Achar vagas e enviar" : "Achar vagas"}
+              </Button>
+            </form>
+          )}
+        </CardContent>
+      </Card>
+
+      {result && result.vacancies.length === 0 && (
+        <Empty>
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <FileTextIcon />
+            </EmptyMedia>
+            <EmptyTitle>Nenhuma vaga parecida</EmptyTitle>
+            <EmptyDescription>Não há vagas abertas que combinem com esse currículo agora. Volte mais tarde.</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      )}
+
+      {result && result.vacancies.length > 0 && (
+        <div className="grid gap-4 md:grid-cols-2">
+          {result.vacancies.map((item, index) => (
+            <Card key={item.id}>
+              <CardHeader>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <CardTitle className="truncate text-base">{item.name}</CardTitle>
+                    {item.company_name && (
+                      <CardDescription>
+                        <Link to={`/empresas/${item.company_id}`} className="underline-offset-4 hover:underline">
+                          {item.company_name}
+                        </Link>
+                      </CardDescription>
+                    )}
+                  </div>
+                  <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
+                    #{index + 1}
+                  </span>
+                </div>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4">
+                <ScoreBar score={item.score} />
+                <p className="line-clamp-3 text-sm text-muted-foreground">{item.description}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusBadge item={item} />
+                  {item.status === "failed" && item.error && <span className="text-xs text-muted-foreground">{item.error}</span>}
+                  <div className="ml-auto flex flex-wrap gap-2">
+                    <Button size="sm" variant="outline" onClick={() => setViewing(item)}>
+                      <EyeIcon data-icon="inline-start" />
+                      Ver vaga
+                    </Button>
+                    {(item.status === "open" || item.status === "failed") && (
+                      <Button size="sm" disabled={applying === item.id} onClick={() => applyTo(item)}>
+                        {applying === item.id ? <Spinner data-icon="inline-start" /> : <UploadIcon data-icon="inline-start" />}
+                        Candidatar-se
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      <Dialog open={viewing !== null} onOpenChange={(open) => !open && setViewing(null)}>
+        <DialogContent className="max-h-[92svh] overflow-y-auto sm:max-w-2xl">
+          {viewing && (
+            <>
+              <DialogHeader>
+                <DialogTitle className="text-xl">{viewing.name}</DialogTitle>
+                <DialogDescription className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  {viewing.company_name && (
+                    <Link to={`/empresas/${viewing.company_id}`} className="underline underline-offset-4">
+                      {viewing.company_name}
+                    </Link>
+                  )}
+                  <span className="flex items-center gap-1.5">
+                    <CalendarIcon className="size-3.5" />
+                    Publicada em {formatDate(viewing.created_at)}
+                  </span>
+                  {viewing.expires_at && <span>Candidaturas até {formatDate(viewing.expires_at)}</span>}
+                </DialogDescription>
+              </DialogHeader>
+              <ScoreBar score={viewing.score} />
+              <Section title="Sobre a vaga" text={viewing.description} />
+              <Section title="Requisitos" text={viewing.requirements} />
+              <Section title="Responsabilidades" text={viewing.responsibilities} />
+              {viewing.stages.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  <h4 className="text-sm font-semibold">Etapas do processo</h4>
+                  <div className="flex flex-wrap gap-1.5">
+                    {viewing.stages.map((stage, i) => (
+                      <Badge key={stage} variant="secondary">{i + 1}. {stage}</Badge>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <DialogFooter className="items-center">
+                <StatusBadge item={viewing} />
+                {(viewing.status === "open" || viewing.status === "failed") && (
+                  <Button
+                    disabled={applying === viewing.id}
+                    onClick={async () => {
+                      await applyTo(viewing)
+                      setViewing(null)
+                    }}
+                  >
+                    {applying === viewing.id ? <Spinner data-icon="inline-start" /> : <UploadIcon data-icon="inline-start" />}
+                    Candidatar-se com este currículo
+                  </Button>
+                )}
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}

@@ -9,6 +9,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from email.mime.image import MIMEImage
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 
 from rhhub.domain import exceptions as ex
 from rhhub.domain.models import EmailMessage
@@ -39,6 +42,19 @@ def validate(m: EmailMessage | None) -> str | None:
     return None
 
 
+def _with_image(sender: str, m: EmailMessage) -> MIMEMultipart:
+    """HTML com a imagem embutida: o corpo aponta para `cid:brand-image` e a imagem vai junto, no mesmo e-mail."""
+    root = MIMEMultipart("related")
+    root["From"], root["To"], root["Subject"] = sender, m.to.strip(), m.subject.strip()
+    root.attach(MIMEText(m.content.strip(), "html", "utf-8"))
+    subtype = (m.image_type or "image/png").split("/")[-1]
+    image = MIMEImage(m.image, _subtype=subtype)
+    image.add_header("Content-ID", "<brand-image>")
+    image.add_header("Content-Disposition", "inline", filename=f"logo.{subtype}")
+    root.attach(image)
+    return root
+
+
 class YagmailEmailSender:
     name = "yagmail"
 
@@ -50,8 +66,11 @@ class YagmailEmailSender:
         import yagmail
 
         with yagmail.SMTP(self.user, self.password) as smtp:
-            contents = [m.content.strip()]
-            smtp.send(to=m.to.strip(), subject=m.subject.strip(), contents=contents)
+            if m.image and m.type == "html":
+                smtp.login()
+                smtp.smtp.send_message(_with_image(self.user, m))
+                return
+            smtp.send(to=m.to.strip(), subject=m.subject.strip(), contents=[m.content.strip()])
 
     async def send(self, message: EmailMessage) -> None:
         problem = validate(message)

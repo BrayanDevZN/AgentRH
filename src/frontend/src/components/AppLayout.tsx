@@ -1,145 +1,258 @@
-import { useState } from "react"
-import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom"
+import { lazy, Suspense, useEffect, useState } from "react"
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom"
 import {
-  ArrowUpRightIcon, BriefcaseBusinessIcon, ChevronDownIcon,
-  CircleHelpIcon, FileTextIcon, LayoutDashboardIcon, LogOutIcon,
-  MenuIcon, SearchIcon, Settings2Icon, ShieldCheckIcon,
-  UserRoundIcon, UsersIcon, XIcon,
+  Building2Icon, BriefcaseBusinessIcon, ChevronsUpDownIcon, FilesIcon, FileTextIcon, LayoutDashboardIcon,
+  LogOutIcon, MailIcon, MonitorIcon, MoonIcon, SearchIcon, ShieldCheckIcon, SparklesIcon, SunIcon, UserRoundIcon,
+  UserSearchIcon, UsersIcon, type LucideIcon,
 } from "lucide-react"
+import { Brand } from "@/components/Brand"
+import { ThemeToggle } from "@/components/ThemeToggle"
 import { NotificationBell } from "@/components/NotificationBell"
-import { useAuth, useCurrentUser } from "@/lib/auth"
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
+import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb"
+import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel,
+  DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { Separator } from "@/components/ui/separator"
+import {
+  Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader,
+  SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail, SidebarTrigger,
+  useSidebar,
+} from "@/components/ui/sidebar"
 import { api } from "@/lib/api"
+import { useAuth, useCurrentUser } from "@/lib/auth"
 import { initials } from "@/lib/format"
+import { usePointerFx } from "@/lib/pointer-fx"
+import { useTheme, type Theme } from "@/lib/theme"
 
-const NAV = [
+const Ambient3D = lazy(() => import("@/components/Ambient3D"))
+
+type NavItem = { to: string; label: string; icon: LucideIcon }
+
+const NAV: NavItem[] = [
   { to: "/", label: "Visão geral", icon: LayoutDashboardIcon },
   { to: "/vagas", label: "Explorar vagas", icon: BriefcaseBusinessIcon },
+  { to: "/recomendacoes", label: "Vagas para você", icon: SparklesIcon },
+  { to: "/empresas", label: "Empresas", icon: Building2Icon },
+  { to: "/curriculos", label: "Meus currículos", icon: FilesIcon },
+  { to: "/convites", label: "Convites", icon: MailIcon },
   { to: "/candidaturas", label: "Minhas candidaturas", icon: FileTextIcon },
   { to: "/perfil", label: "Meu perfil", icon: UserRoundIcon },
 ]
 
-const ADMIN_NAV = [
-  { to: "/admin/usuarios", label: "Gerenciar usuários", icon: UsersIcon },
-  { to: "/admin/candidaturas", label: "Todas as candidaturas", icon: ShieldCheckIcon },
+const ADMIN_NAV: NavItem[] = [{ to: "/admin/usuarios", label: "Gerenciar usuários", icon: UsersIcon }]
+const REVIEW_NAV: NavItem = { to: "/admin/candidaturas", label: "Candidaturas recebidas", icon: ShieldCheckIcon }
+const SEARCH_NAV: NavItem = { to: "/buscar-candidatos", label: "Buscar candidatos", icon: UserSearchIcon }
+
+const TITLES: Record<string, string> = Object.fromEntries(
+  [...NAV, ...ADMIN_NAV, REVIEW_NAV, SEARCH_NAV].map((item) => [item.to, item.label]),
+)
+
+const THEMES: { value: Theme; label: string; icon: LucideIcon }[] = [
+  { value: "light", label: "Claro", icon: SunIcon },
+  { value: "dark", label: "Escuro", icon: MoonIcon },
+  { value: "system", label: "Sistema", icon: MonitorIcon },
 ]
 
-const TITLES: Record<string, string> = {
-  "/": "Visão geral",
-  "/vagas": "Explorar vagas",
-  "/candidaturas": "Minhas candidaturas",
-  "/perfil": "Meu perfil",
-  "/admin/usuarios": "Gerenciar usuários",
-  "/admin/candidaturas": "Todas as candidaturas",
+function isActive(pathname: string, to: string) {
+  return pathname === to || (to !== "/" && pathname.startsWith(`${to}/`))
+}
+
+function NavGroup({ label, items }: { label: string; items: NavItem[] }) {
+  const { pathname } = useLocation()
+  const { setOpenMobile } = useSidebar()
+  return (
+    <SidebarGroup>
+      <SidebarGroupLabel>{label}</SidebarGroupLabel>
+      <SidebarGroupContent>
+        <SidebarMenu>
+          {items.map(({ to, label: name, icon: Icon }) => (
+            <SidebarMenuItem key={to}>
+              <SidebarMenuButton
+                isActive={isActive(pathname, to)}
+                tooltip={name}
+                render={<NavLink to={to} onClick={() => setOpenMobile(false)} />}
+              >
+                <Icon />
+                <span>{name}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          ))}
+        </SidebarMenu>
+      </SidebarGroupContent>
+    </SidebarGroup>
+  )
+}
+
+function UserMenu({ onLogout }: { onLogout: () => void }) {
+  const user = useCurrentUser()
+  const { photoVersion } = useAuth()
+  const { theme, setTheme } = useTheme()
+  const navigate = useNavigate()
+  const { isMobile } = useSidebar()
+  const photo = user.has_photo ? api.users.photoUrl(photoVersion) : undefined
+  const role = user.role === "admin" ? "Administrador" : "Candidato"
+
+  const identity = (
+    <>
+      <Avatar className="size-8">
+        <AvatarImage src={photo} alt="" />
+        <AvatarFallback>{initials(user.name)}</AvatarFallback>
+      </Avatar>
+      <div className="grid min-w-0 flex-1 text-left text-sm leading-tight">
+        <span className="truncate font-medium">{user.name}</span>
+        <span className="truncate text-xs text-muted-foreground">{role}</span>
+      </div>
+    </>
+  )
+
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem>
+        <DropdownMenu>
+          <DropdownMenuTrigger render={<SidebarMenuButton size="lg" aria-label="Opções da conta" />}>
+            {identity}
+            <ChevronsUpDownIcon className="ml-auto" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent className="min-w-60" side={isMobile ? "bottom" : "right"} align="end" sideOffset={8}>
+            <DropdownMenuGroup>
+              <DropdownMenuLabel className="flex items-center gap-2 py-1.5 text-foreground">{identity}</DropdownMenuLabel>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuItem onClick={() => navigate("/perfil")}>
+                <UserRoundIcon /> Meu perfil
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Aparência</DropdownMenuLabel>
+              <DropdownMenuRadioGroup value={theme} onValueChange={(value) => setTheme(value as Theme)}>
+                {THEMES.map(({ value, label, icon: Icon }) => (
+                  <DropdownMenuRadioItem key={value} value={value}>
+                    <Icon /> {label}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuItem variant="destructive" onClick={onLogout}>
+                <LogOutIcon /> Sair
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </SidebarMenuItem>
+    </SidebarMenu>
+  )
+}
+
+function PageBreadcrumb() {
+  const { pathname } = useLocation()
+  const company = pathname.startsWith("/empresas/")
+  const title = TITLES[pathname] ?? (company ? "Empresa" : "RhHub")
+  return (
+    <Breadcrumb className="min-w-0">
+      <BreadcrumbList>
+        <BreadcrumbItem className="hidden sm:inline-flex">
+          <BreadcrumbLink render={<Link to="/" />}>Workspace</BreadcrumbLink>
+        </BreadcrumbItem>
+        <BreadcrumbSeparator className="hidden sm:block" />
+        {company && (
+          <>
+            <BreadcrumbItem className="hidden sm:inline-flex">
+              <BreadcrumbLink render={<Link to="/empresas" />}>Empresas</BreadcrumbLink>
+            </BreadcrumbItem>
+            <BreadcrumbSeparator className="hidden sm:block" />
+          </>
+        )}
+        <BreadcrumbItem className="min-w-0">
+          <BreadcrumbPage className="truncate">{title}</BreadcrumbPage>
+        </BreadcrumbItem>
+      </BreadcrumbList>
+    </Breadcrumb>
+  )
 }
 
 export function AppLayout() {
   const user = useCurrentUser()
-  const { logout, photoVersion } = useAuth()
-  const photo = user.has_photo ? api.users.photoUrl(photoVersion) : null
-  const avatar = photo ? <img src={photo} alt="" className="size-full object-cover" /> : initials(user.name)
+  const { logout } = useAuth()
   const { pathname } = useLocation()
   const navigate = useNavigate()
-  const [mobileOpen, setMobileOpen] = useState(false)
-  const [profileOpen, setProfileOpen] = useState(false)
+  usePointerFx()
+  // Quem tem a permissão de candidaturas em alguma empresa também recebe e analisa currículos.
+  const [reviewer, setReviewer] = useState(false)
+  useEffect(() => {
+    api.companies
+      .mine()
+      .then((mine) => setReviewer(mine.some((c) => c.my_permissions?.includes("resumes"))))
+      .catch(() => setReviewer(false))
+  }, [pathname])
 
   async function handleLogout() {
-    setProfileOpen(false)
     await logout()
     navigate("/login")
   }
 
-  function navGroup(label: string, links: typeof NAV) {
-    return (
-      <div className="rh-nav-group">
-        <p className="rh-nav-label">{label}</p>
-        {links.map(({ to, label: name, icon: Icon }) => (
-          <NavLink
-            key={to}
-            to={to}
-            end
-            onClick={() => setMobileOpen(false)}
-            className={({ isActive }) => `rh-nav-item ${isActive ? "is-active" : ""}`}
-          >
-            <Icon className="size-[18px] shrink-0" />
-            <span>{name}</span>
-            {to === "/vagas" && <span className="rh-nav-item-arrow"><ArrowUpRightIcon className="size-3.5" /></span>}
-          </NavLink>
-        ))}
-      </div>
-    )
-  }
-
   return (
-    <div className="rh-shell">
-      {mobileOpen && <button className="rh-mobile-shade" onClick={() => setMobileOpen(false)} aria-label="Fechar menu" />}
-      <aside className={`rh-sidebar ${mobileOpen ? "is-open" : ""}`}>
-        <div className="rh-brand">
-          <NavLink to="/" className="rh-brand-link" onClick={() => setMobileOpen(false)}>
-            <span className="rh-brand-mark"><BriefcaseBusinessIcon className="size-[21px]" strokeWidth={2.1} /></span>
-            <span className="rh-brand-name">rh<span>hub</span><span className="rh-brand-period">.</span></span>
-          </NavLink>
-          <button className="rh-icon-button rh-close-mobile" onClick={() => setMobileOpen(false)} aria-label="Fechar menu"><XIcon className="size-5" /></button>
-        </div>
+    <SidebarProvider>
+      <div className="aurora" aria-hidden="true">
+        <i />
+        <div className="aurora-grid" />
+      </div>
+      <Suspense fallback={null}>
+        <Ambient3D />
+      </Suspense>
+      <a href="#conteudo" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-background focus:px-3 focus:py-2">
+        Pular para o conteúdo
+      </a>
+      <Sidebar collapsible="icon">
+        <SidebarHeader>
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton size="lg" render={<Link to="/" />}>
+                <Brand />
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarHeader>
+        <SidebarContent>
+          <NavGroup label="Espaço de trabalho" items={NAV} />
+          {user.role === "admin" && <NavGroup label="Administração" items={[...ADMIN_NAV, REVIEW_NAV, SEARCH_NAV]} />}
+          {user.role !== "admin" && reviewer && <NavGroup label="Minhas empresas" items={[REVIEW_NAV, SEARCH_NAV]} />}
+        </SidebarContent>
+        <SidebarFooter>
+          <UserMenu onLogout={handleLogout} />
+        </SidebarFooter>
+        <SidebarRail />
+      </Sidebar>
 
-        <div className="rh-workspace">
-          <span className="rh-workspace-symbol"><BriefcaseBusinessIcon className="size-[18px]" /></span>
-          <div className="min-w-0 flex-1">
-            <span className="rh-workspace-caption">SEU WORKSPACE</span>
-            <span className="rh-workspace-name">Recrutamento</span>
-          </div>
-          <ChevronDownIcon className="size-4 opacity-50" />
-        </div>
-
-        <nav className="rh-sidebar-nav" aria-label="Navegação principal">
-          {navGroup("ESPAÇO DE TRABALHO", NAV)}
-          {user.role === "admin" && navGroup("ADMINISTRAÇÃO", ADMIN_NAV)}
-        </nav>
-
-        <div className="rh-sidebar-bottom">
-          <div className="rh-side-help">
-            <span className="rh-side-help-icon"><CircleHelpIcon className="size-5" /></span>
-            <strong>Precisa de ajuda?</strong>
-            <p>Explore os recursos e acompanhe suas oportunidades por aqui.</p>
-            <NavLink to="/perfil">Ver meu perfil <ArrowUpRightIcon className="size-3.5" /></NavLink>
-          </div>
-          <div className="rh-side-user">
-            <span className="rh-user-avatar" style={{ overflow: "hidden" }}>{avatar}</span>
-            <div className="min-w-0 flex-1">
-              <div className="truncate font-semibold text-[13px]">{user.name}</div>
-              <div className="truncate text-[11px] text-[#8793ae]">{user.role === "admin" ? "Administrador" : "Candidato"}</div>
-            </div>
-            <button onClick={handleLogout} className="rh-sidebar-logout" title="Sair" aria-label="Sair da conta"><LogOutIcon className="size-[17px]" /></button>
-          </div>
-        </div>
-      </aside>
-
-      <div className="rh-main">
-        <header className="rh-topbar">
-          <div className="flex min-w-0 items-center gap-3">
-            <button className="rh-topbar-mobile" onClick={() => setMobileOpen(true)} aria-label="Abrir menu"><MenuIcon className="size-5" /></button>
-            <div className="rh-breadcrumb"><span>Workspace</span><span className="rh-breadcrumb-divider">/</span><strong>{TITLES[pathname] ?? "RhHub"}</strong></div>
-          </div>
-          <div className="rh-top-actions">
-            <NavLink to="/vagas" className="rh-top-search"><SearchIcon className="size-4" /><span>Buscar oportunidades</span><kbd>⌕</kbd></NavLink>
+      <SidebarInset>
+        <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-2 border-b bg-background/80 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/60">
+          <SidebarTrigger aria-label="Abrir ou fechar o menu" />
+          <Separator orientation="vertical" className="mr-1 h-4" />
+          <PageBreadcrumb />
+          <div className="ml-auto flex items-center gap-2">
+            <Button variant="outline" size="sm" className="text-muted-foreground" render={<Link to="/vagas" />}>
+              <SearchIcon data-icon="inline-start" />
+              <span className="hidden sm:inline">Buscar oportunidades</span>
+              <span className="sr-only sm:hidden">Buscar oportunidades</span>
+            </Button>
+            <ThemeToggle />
             <NotificationBell />
-            <div className="rh-topbar-profile">
-              <button className="rh-top-profile-btn" onClick={() => setProfileOpen((v) => !v)} aria-label="Opções da conta" aria-expanded={profileOpen}>
-                <span className="rh-top-avatar" style={{ overflow: "hidden" }}>{avatar}</span>
-                <ChevronDownIcon className="size-3.5" />
-              </button>
-              {profileOpen && (
-                <div className="rh-profile-menu">
-                  <p className="truncate px-3 pt-2 pb-2 text-xs text-muted-foreground">{user.email}</p>
-                  <button onClick={() => {setProfileOpen(false); navigate("/perfil")}}><Settings2Icon className="size-4" /> Configurações</button>
-                  <button onClick={handleLogout}><LogOutIcon className="size-4" /> Sair</button>
-                </div>
-              )}
-            </div>
           </div>
         </header>
-        <main className="rh-page" id="conteudo"><Outlet /></main>
-        <footer className="rh-footer"><span>RhHub · Plataforma de recrutamento</span><span>Seus dados ficam protegidos</span></footer>
-      </div>
-    </div>
+        <main key={pathname} id="conteudo" className="page-enter mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 p-4 sm:p-6 lg:p-8">
+          <Outlet />
+        </main>
+        <footer className="flex flex-wrap justify-between gap-2 border-t px-6 py-4 text-xs text-muted-foreground">
+          <span>RhHub · Plataforma de recrutamento</span>
+          <span>Seus dados ficam protegidos</span>
+        </footer>
+      </SidebarInset>
+    </SidebarProvider>
   )
 }

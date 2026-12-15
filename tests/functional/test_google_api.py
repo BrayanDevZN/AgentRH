@@ -119,3 +119,31 @@ def test_state_invalido_erro_do_google_e_falha_de_rede(tmp_path):
         assert loc(c.get("/login/oauth2/code/google", params={"code": "c", "state": state},
                          follow_redirects=False)) == "server_error%3ARuntimeError"
     assert ex
+
+
+def test_primeiro_admin_pelo_google_e_depois_fecha(tmp_path):
+    from rhhub import container as cm
+    from rhhub.application.web.app import create_app
+    from tests.support import RecordingPublisher, make_settings, memory_redis
+    settings = make_settings(tmp_path, frontend_origin="http://localhost:9000", admin_email="", admin_password="")
+    google = FakeGoogle(GoogleProfile("sub-a", "dono@gmail.com", True, "Dono"))
+    c = cm.build(settings, redis=memory_redis(), analysis_publisher=RecordingPublisher(),
+                 email_publisher=RecordingPublisher(), google=google)
+    e = Env.__new__(Env)
+    e.container, e.app, e.clients = c, create_app(settings, c), []
+    with e.client() as first:
+        _, state = start(first, "setup")
+        assert state.startswith("setup.")
+        back = first.get("/login/oauth2/code/google", params={"code": "c", "state": state}, follow_redirects=False)
+        assert back.headers["location"] == "http://localhost:9000/"
+        me = first.get("/api/users/me").json()
+        assert me["role"] == "admin" and me["provider"] == "google"
+        assert first.get("/api/setup/status").json() == {"setup_required": False}
+        # com o admin criado, outra pessoa não consegue repetir
+        google.profile = GoogleProfile("sub-b", "outro@gmail.com", True, "Outro")
+        other = e.client()
+        _, state = start(other, "setup")
+        back = other.get("/login/oauth2/code/google", params={"code": "c", "state": state}, follow_redirects=False)
+        assert back.headers["location"].endswith("login?error=google&reason=already_set_up")
+        assert other.get("/api/users/me").status_code == 401
+        assert [u["email"] for u in first.get("/api/admin/users").json()] == ["dono@gmail.com"]

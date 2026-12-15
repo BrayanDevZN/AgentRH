@@ -44,8 +44,23 @@ def admin(env):
     return c
 
 
+CNPJ = "11.222.333/0001-81"
+
+
+def make_company(client, name="Acme", cnpj=CNPJ, niche="Tecnologia", **extra):
+    r = client.post("/api/companies", json={"name": name, "cnpj": cnpj, "niche": niche, **extra})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
 @pytest.fixture
-def vacancy(admin):
-    r = admin.post("/api/vacancies", json={"name": "Dev Python", "description": "Backend", "requirements": "FastAPI"})
+def company(admin):
+    return make_company(admin)
+
+
+@pytest.fixture
+def vacancy(admin, company):
+    r = admin.post("/api/vacancies", json={"companyId": company["id"], "name": "Dev Python",
+                                           "description": "Backend", "requirements": "FastAPI"})
     assert r.status_code == 201
     return r.json()

@@ -15,7 +15,7 @@ from starlette.middleware.cors import CORSMiddleware
 
 from rhhub import container as container_mod
 from rhhub.application.web import support as s
-from rhhub.application.web.routes import admin, auth, google, misc, resumes, users, vacancies
+from rhhub.application.web.routes import admin, auth, candidates, companies, google, misc, recommendations, resumes, saved_resumes, users, vacancies, vacancy_invitations
 from rhhub.domain import exceptions as ex
 from rhhub.domain.auth import TokenType
 from rhhub.domain.models import utcnow
@@ -24,7 +24,7 @@ from rhhub.infra.email.sender import EmailException
 
 log = logging.getLogger("rhhub.web")
 
-PUBLIC = {"POST /api/sender/signup-code", "POST /api/users", "POST /api/auth/login", "POST /api/auth/2fa/send",
+PUBLIC = {"GET /api/setup/status", "POST /api/setup/admin", "POST /api/sender/signup-code", "POST /api/users", "POST /api/auth/login", "POST /api/auth/2fa/send",
           "POST /api/auth/2fa/verify", "POST /api/auth/refresh", "POST /api/auth/logout",
           "POST /api/auth/password/reset-code", "POST /api/auth/password/reset", "GET /api/auth/providers",
           "GET /api/health"}
@@ -140,6 +140,7 @@ def create_app(settings: Settings | None = None, container: container_mod.Contai
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
-    for module in (misc, auth, users, admin, vacancies, resumes, google):
+    for module in (misc, auth, users, admin, companies, vacancies, resumes, saved_resumes, candidates, vacancy_invitations,
+                   recommendations, google):
         app.include_router(module.router)
     return app

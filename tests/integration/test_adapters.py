@@ -11,7 +11,7 @@ from rhhub.domain.models import DocumentType
 from rhhub.infra.document.extractor import PdfDocxTextExtractor
 from rhhub.infra.google.client import GoogleOAuthClient, LoginFailure
 from rhhub.infra.llm import providers
-from rhhub.infra.llm.providers import AiException, OpenAiCompatibleProvider
+from rhhub.infra.llm.providers import AiException, LangChainProvider
 
 extractor = PdfDocxTextExtractor()
 
@@ -62,58 +62,54 @@ def test_arquivo_corrompido_vira_unprocessable():
         extractor.extract(b"PK\x03\x04lixo", DocumentType.DOCX)
 
 
-def provider(handler, **kw):
-    return OpenAiCompatibleProvider("groq", "chave", "modelo-x", "https://llm.test/v1", 5,
-                                    transport=httpx.MockTransport(handler))
+class FakeChat:
+    """Faz o papel do ChatOpenAI: guarda o que recebeu e devolve (ou levanta) o combinado."""
+
+    def __init__(self, reply=None, error=None):
+        self.reply, self.error, self.seen = reply, error, None
+
+    async def ainvoke(self, messages):
+        self.seen = messages
+        if self.error:
+            raise self.error
+        from langchain_core.messages import AIMessage
+        return AIMessage(content=self.reply)
 
 
-async def test_llm_envia_prompt_e_le_a_resposta():
-    seen = {}
-
-    def handler(request: httpx.Request):
-        seen["auth"], seen["body"], seen["url"] = request.headers["authorization"], json.loads(request.content), \
-            str(request.url)
-        return httpx.Response(200, json={"choices": [{"message": {"content": "resposta"}}]})
-
-    assert await provider(handler).complete("sistema", "usuario") == "resposta"
-    assert seen["auth"] == "Bearer chave" and seen["url"] == "https://llm.test/v1/chat/completions"
-    assert seen["body"]["model"] == "modelo-x"
-    assert seen["body"]["messages"] == [{"role": "system", "content": "sistema"},
-                                        {"role": "user", "content": "usuario"}]
+async def test_llm_envia_prompt_de_sistema_e_entrada_e_le_a_resposta():
+    chat = FakeChat("resposta")
+    assert await LangChainProvider("groq", "m", None, None, 5, chat=chat).complete("sistema", "usuario") == "resposta"
+    assert [(type(m).__name__, m.content) for m in chat.seen] == [("SystemMessage", "sistema"),
+                                                                  ("HumanMessage", "usuario")]
 
 
-async def test_llm_espera_o_retry_after_no_429(monkeypatch):
-    waits, calls = [], []
-
-    async def fake_sleep(seconds):
-        waits.append(seconds)
-
-    monkeypatch.setattr(providers.asyncio, "sleep", fake_sleep)
-
-    def handler(request):
-        calls.append(1)
-        if len(calls) < 3:
-            return httpx.Response(429, headers={"Retry-After": "7"})
-        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
-
-    assert await provider(handler).complete("s", "u") == "ok" and waits == [7.0, 7.0]
+async def test_llm_blocos_de_conteudo_viram_texto():
+    chat = FakeChat([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}])
+    assert await LangChainProvider("x", "m", None, None, 5, chat=chat).complete("s", "u") == "ab"
 
 
-async def test_llm_desiste_depois_de_duas_esperas(monkeypatch):
-    async def no_sleep(_):
-        return None
-
-    monkeypatch.setattr(providers.asyncio, "sleep", no_sleep)
-    with pytest.raises(AiException, match="HTTP 429"):
-        await provider(lambda r: httpx.Response(429)).complete("s", "u")
-
-
-@pytest.mark.parametrize("response", [httpx.Response(500, text="quebrou"),
-                                      httpx.Response(200, json={"choices": []}),
-                                      httpx.Response(200, json={"choices": [{"message": {"content": "  "}}]})])
-async def test_llm_erros_viram_ai_exception(response):
+@pytest.mark.parametrize("chat", [FakeChat("  "), FakeChat(error=RuntimeError("HTTP 500"))])
+async def test_llm_erros_e_resposta_vazia_viram_ai_exception(chat):
     with pytest.raises(AiException):
-        await provider(lambda r: response).complete("s", "u")
+        await LangChainProvider("x", "m", None, None, 5, chat=chat).complete("s", "u")
+
+
+def test_cliente_langchain_aceita_base_url_e_chave_opcional():
+    local = LangChainProvider("llm", "llama3", "http://localhost:11434/v1", None, 5)  # sem chave: servidor local
+    assert str(local.chat.openai_api_base) == "http://localhost:11434/v1" and local.chat.model_name == "llama3"
+    assert local.chat.openai_api_key.get_secret_value() == providers.NO_KEY
+    keyed = LangChainProvider("llm", "m", "https://x.test/v1", "segredo", 5)
+    assert keyed.chat.openai_api_key.get_secret_value() == "segredo"
+
+
+def test_escolha_do_provedor(tmp_path):
+    from rhhub.infra.config.settings import Ai, Settings
+    pick = lambda ai, env="production": providers.build_provider(Settings(environment=env, ai=ai))  # noqa: E731
+    assert isinstance(pick(Ai(base_url="http://x/v1"), "test"), providers.FixedAiProvider)
+    assert isinstance(pick(Ai()), providers.MissingKeyProvider)
+    assert pick(Ai(base_url="http://localhost:11434/v1", model="llama3", openai_key="k")).model_name == "llama3"
+    assert pick(Ai(openai_key="k")).name == "openai" and pick(Ai(groq_key="k")).name == "groq"
+    assert pick(Ai(openai_key="k", groq_key="g")).name == "openai"  # OpenAI tem prioridade sobre o Groq
 
 
 def google(handler):

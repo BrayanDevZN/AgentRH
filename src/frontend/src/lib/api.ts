@@ -1,7 +1,10 @@
 // Cliente da API real. Todas as chamadas vão para /api no mesmo domínio do front (o nginx repassa para o back end,
 // por isso os cookies HttpOnly de sessão funcionam). Os tokens nunca passam pelo JavaScript.
 
-import type { Gender, Inbox, Resume, ResumeStatus, Role, SignupData, User, Vacancy } from "@/lib/types"
+import type {
+  Company, CompanyMember, CompanyPermission, Gender, Inbox, Invitation, Recommendations, Resume, ResumeStatus, SavedResume, Candidate, CandidateDetail, VacancyInvite, Role, SignupData, User,
+  Vacancy,
+} from "@/lib/types"
 
 const BASE = "/api"
 
@@ -121,7 +124,18 @@ function upload<T = void>(path: string, method: string, form: FormData): Promise
   })
 }
 
+export type CompanyInput = {
+  name?: string
+  cnpj?: string
+  niche?: string
+  description?: string
+  website?: string
+  location?: string
+  instagram?: string
+}
+
 export type VacancyInput = {
+  companyId?: number // obrigatório ao criar: a vaga pertence a uma empresa
   name: string
   description: string
   requirements?: string
@@ -154,6 +168,17 @@ export const api = {
       return call<CodeSent>("/sender/signup-code", "POST", { name, email })
     },
 
+    // GET /setup/status: true enquanto não existe nenhum administrador (primeiro acesso)
+    async setupRequired(): Promise<boolean> {
+      const result = await call<{ setup_required: boolean }>("/setup/status")
+      return result.setup_required
+    },
+
+    // POST /setup/admin: cria o primeiro administrador (já abre a sessão). Responde 409 se já existir um.
+    setupAdmin(data: Partial<SignupData>, code: string): Promise<User> {
+      return call<User>("/setup/admin", "POST", { ...data, code })
+    },
+
     // POST /users (já abre a sessão)
     signup(data: Partial<SignupData>, code: string): Promise<User> {
       return call<User>("/users", "POST", { ...data, code })
@@ -178,8 +203,8 @@ export const api = {
 
     // Login e cadastro com Google: o botão sempre aparece. Se não der para entrar, diz o motivo em vez de mandar o
     // navegador para uma página de erro. Ligado, sai do app e volta logado pelo back end.
-    // mode "login" só entra quem já tem conta; "signup" cria a conta se ela não existir.
-    async startGoogleLogin(mode: "login" | "signup" = "login"): Promise<void> {
+    // mode "login" só entra quem já tem conta; "signup" cria a conta se ela não existir; "setup" cria o primeiro admin.
+    async startGoogleLogin(mode: "login" | "signup" | "setup" = "login"): Promise<void> {
       let google: boolean
       try {
         google = (await api.auth.providers()).google === true
@@ -219,8 +244,8 @@ export const api = {
   },
 
   users: {
-    // PATCH /users/me: set em age, gender, two_factor ou cpf (o CPF só pode ser preenchido uma vez)
-    update(set: "two_factor" | "age" | "gender" | "cpf", value: boolean | number | string | Gender): Promise<User> {
+    // PATCH /users/me: set em name, age, gender, two_factor ou cpf (o CPF só pode ser preenchido uma vez)
+    update(set: "name" | "two_factor" | "age" | "gender" | "cpf", value: boolean | number | string | Gender): Promise<User> {
       return call<User>("/users/me", "PATCH", { set, value })
     },
 
@@ -291,10 +316,103 @@ export const api = {
     },
   },
 
+  companies: {
+    // GET /companies?q=&niche= (pesquisa por nome, nicho, cidade ou CNPJ)
+    search(q = "", niche = ""): Promise<Company[]> {
+      const params = new URLSearchParams()
+      if (q.trim()) params.set("q", q.trim())
+      if (niche) params.set("niche", niche)
+      const query = params.toString()
+      return call<Company[]>(query ? `/companies?${query}` : "/companies")
+    },
+
+    // GET /companies/niches
+    niches(): Promise<string[]> {
+      return call<string[]>("/companies/niches")
+    },
+
+    // GET /companies/mine: as empresas de que sou membro, com as minhas permissões
+    mine(): Promise<Company[]> {
+      return call<Company[]>("/companies/mine")
+    },
+
+    get(id: number): Promise<Company> {
+      return call<Company>(`/companies/${id}`)
+    },
+
+    // POST /companies: quem cadastra vira a dona
+    create(data: CompanyInput): Promise<Company> {
+      return call<Company>("/companies", "POST", data)
+    },
+
+    // PATCH /companies/{id}: texto vazio em descrição, site e localização apaga o campo
+    update(id: number, data: CompanyInput): Promise<Company> {
+      return call<Company>(`/companies/${id}`, "PATCH", data)
+    },
+
+    // DELETE /companies/{id}: só a dona; leva as vagas e as candidaturas junto
+    remove(id: number): Promise<void> {
+      return call(`/companies/${id}`, "DELETE")
+    },
+
+    async uploadPhoto(id: number, file: File): Promise<void> {
+      const form = new FormData()
+      form.append("file", file)
+      await upload(`/companies/${id}/photo`, "PUT", form)
+    },
+
+    removePhoto(id: number): Promise<void> {
+      return call(`/companies/${id}/photo`, "DELETE")
+    },
+
+    photoUrl(id: number, version: number | string = 0): string {
+      return `${BASE}/companies/${id}/photo?v=${version}`
+    },
+
+    // ---- equipe ----
+    members(id: number): Promise<CompanyMember[]> {
+      return call<CompanyMember[]>(`/companies/${id}/members`)
+    },
+
+    setPermissions(id: number, userId: string, permissions: CompanyPermission[]): Promise<CompanyMember> {
+      return call<CompanyMember>(`/companies/${id}/members/${userId}/permissions`, "PATCH", { permissions })
+    },
+
+    removeMember(id: number, userId: string): Promise<void> {
+      return call(`/companies/${id}/members/${userId}`, "DELETE")
+    },
+
+    // ---- convites ----
+    invitations(id: number): Promise<Invitation[]> {
+      return call<Invitation[]>(`/companies/${id}/invitations`)
+    },
+
+    invite(id: number, email: string, permissions: CompanyPermission[]): Promise<Invitation> {
+      return call<Invitation>(`/companies/${id}/invitations`, "POST", { email, permissions })
+    },
+
+    cancelInvitation(id: number, invitationId: number): Promise<void> {
+      return call(`/companies/${id}/invitations/${invitationId}`, "DELETE")
+    },
+
+    // GET /invitations/me: convites para o meu e-mail
+    myInvitations(): Promise<Invitation[]> {
+      return call<Invitation[]>("/invitations/me")
+    },
+
+    acceptInvitation(invitationId: number): Promise<Company> {
+      return call<Company>(`/invitations/${invitationId}/accept`, "POST")
+    },
+
+    declineInvitation(invitationId: number): Promise<void> {
+      return call(`/invitations/${invitationId}/decline`, "POST")
+    },
+  },
+
   vacancies: {
-    // GET /vacancies
-    list(): Promise<Vacancy[]> {
-      return call<Vacancy[]>("/vacancies")
+    // GET /vacancies (companyId filtra pelas vagas de uma empresa)
+    list(companyId?: number): Promise<Vacancy[]> {
+      return call<Vacancy[]>(companyId === undefined ? "/vacancies" : `/vacancies?companyId=${companyId}`)
     },
 
     // POST /vacancies (só a descrição é obrigatória; requisitos e responsabilidades são opcionais)
@@ -330,22 +448,111 @@ export const api = {
     },
   },
 
+  recommendations: {
+    // POST /recommendations (multipart: um currículo salvo, ou file, e applyToAll). Devolve as vagas mais parecidas
+    // com o currículo; com applyToAll, ele já é enviado para todas elas.
+    find(source: File | number, applyToAll = false): Promise<Recommendations> {
+      const form = new FormData()
+      if (typeof source === "number") form.append("savedResumeId", String(source))
+      else form.append("file", source)
+      form.append("applyToAll", String(applyToAll))
+      return upload<Recommendations>("/recommendations", "POST", form)
+    },
+  },
+
+  candidates: {
+    // GET /candidates/search?vacancyId=: os currículos salvos que mais combinam com a vaga
+    search(vacancyId: number): Promise<Candidate[]> {
+      return call<Candidate[]>(`/candidates/search?vacancyId=${vacancyId}`)
+    },
+
+    // GET /candidates/{id}: o texto do currículo
+    detail(id: number): Promise<CandidateDetail> {
+      return call<CandidateDetail>(`/candidates/${id}`)
+    },
+
+    // GET /candidates/{id}/file: o arquivo, para abrir no navegador (devolve uma URL temporária)
+    async fileUrl(id: number): Promise<string> {
+      const response = await request(`/candidates/${id}/file`)
+      return URL.createObjectURL(await response.blob())
+    },
+  },
+
+  vacancyInvitations: {
+    // POST /vacancy-invitations: convida o dono de um currículo salvo para uma vaga
+    create(vacancyId: number, savedResumeId: number): Promise<VacancyInvite> {
+      return call<VacancyInvite>("/vacancy-invitations", "POST", { vacancyId, savedResumeId })
+    },
+
+    // GET /vacancy-invitations/me
+    listMine(): Promise<VacancyInvite[]> {
+      return call<VacancyInvite[]>("/vacancy-invitations/me")
+    },
+
+    // POST /vacancy-invitations/{id}/accept: vira uma candidatura à vaga com o currículo do convite
+    accept(id: number): Promise<VacancyInvite> {
+      return call<VacancyInvite>(`/vacancy-invitations/${id}/accept`, "POST")
+    },
+
+    decline(id: number): Promise<VacancyInvite> {
+      return call<VacancyInvite>(`/vacancy-invitations/${id}/decline`, "POST")
+    },
+  },
+
+  savedResumes: {
+    // GET /saved-resumes: os currículos guardados por quem está logado
+    list(): Promise<SavedResume[]> {
+      return call<SavedResume[]>("/saved-resumes")
+    },
+
+    // POST /saved-resumes (multipart: title e file, PDF ou DOCX)
+    create(title: string, file: File): Promise<SavedResume> {
+      const form = new FormData()
+      form.append("title", title)
+      form.append("file", file)
+      return upload<SavedResume>("/saved-resumes", "POST", form)
+    },
+
+    // PATCH /saved-resumes/{id}
+    rename(id: number, title: string): Promise<SavedResume> {
+      return call<SavedResume>(`/saved-resumes/${id}`, "PATCH", { title })
+    },
+
+    // GET /saved-resumes/{id}/file
+    async download(saved: SavedResume): Promise<void> {
+      const response = await request(`/saved-resumes/${saved.id}/file`)
+      const url = URL.createObjectURL(await response.blob())
+      const link = document.createElement("a")
+      link.href = url
+      link.download = saved.file_name
+      link.click()
+      URL.revokeObjectURL(url)
+    },
+
+    // DELETE /saved-resumes/{id}
+    remove(id: number): Promise<void> {
+      return call(`/saved-resumes/${id}`, "DELETE")
+    },
+  },
+
   resumes: {
     // GET /resumes/me
     listMine(): Promise<Resume[]> {
       return call<Resume[]>("/resumes/me")
     },
 
-    // GET /resumes (admin)
+    // GET /resumes (admin, ou quem tem a permissão de candidaturas em uma empresa: só as vagas dela)
     listAll(): Promise<Resume[]> {
       return call<Resume[]>("/resumes")
     },
 
-    // POST /resumes (multipart: vacancyId e file, PDF ou DOCX). A análise da IA começa em seguida.
-    create(vacancyId: number, file: File): Promise<Resume> {
+    // POST /resumes (multipart: vacancyId e um arquivo PDF/DOCX, ou o id de um currículo salvo).
+    // A análise da IA começa em seguida.
+    create(vacancyId: number, source: File | number): Promise<Resume> {
       const form = new FormData()
       form.append("vacancyId", String(vacancyId))
-      form.append("file", file)
+      if (typeof source === "number") form.append("savedResumeId", String(source))
+      else form.append("file", source)
       return upload<Resume>("/resumes", "POST", form)
     },
 
