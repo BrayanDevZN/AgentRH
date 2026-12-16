@@ -75,6 +75,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.Api
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # a API chama a IA no filtro de vagas
     environment:
       <<: *backend-env
       JWT_SECRET: ${JWT_SECRET:-}

@@ -1,30 +1,44 @@
-"""Recomendação de vagas a partir de um currículo."""
+"""Recomendação de vagas a partir de um currículo salvo, respondida em stream."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, File, Form, UploadFile
+from fastapi import APIRouter, Form
 
-from service.resume import MAX_BYTES
+from service.match import Progress
+from service.recommendation import Batch
 
 from .. import views as v
-from ..depends import Actor, Container, parse_id, read_upload
+from ..depends import Actor, Container, parse_id
+from ..stream import ndjson
 
 router = APIRouter(prefix="/api/recommendations")
 
 
+async def _event(c, event) -> dict:
+    if isinstance(event, Progress):
+        return {"type": "progress", "done": event.done, "total": event.total}
+    if isinstance(event, Batch):
+        vacancies = []
+        for r in event.items:
+            vacancies.append({**v.vacancy_view(await c.vacancy_service.view(r.vacancy), False),
+                              "score": round(r.score, 4), "status": r.status,
+                              **({"error": r.error} if r.error else {})})
+        return {"type": "results", "vacancies": vacancies, "done": event.done, "total": event.total}
+    return {"type": "done", "sent": event.sent, "failed": event.failed, "unevaluated": event.unevaluated,
+            "cached": event.cached}
+
+
 @router.post("")
-async def recommend(actor: Actor, c: Container, file: UploadFile | None = File(None), applyToAll: bool = Form(False),
-                    savedResumeId: str | None = Form(None)):
-    """multipart: file (PDF ou DOCX) ou savedResumeId, e applyToAll (opcional). Devolve as vagas abertas mais parecidas,
-    da mais para a menos parecida. `status` de cada vaga: open, sent, already ou failed (veja `error`)."""
-    data = await read_upload(file, MAX_BYTES, "O currículo pode ter no máximo 5 MB.") if file else None
+async def recommend(actor: Actor, c: Container, savedResumeId: str | None = Form(None),
+                    applyToAll: bool = Form(False)):
+    """multipart: savedResumeId e applyToAll (opcional). Responde em NDJSON (um JSON por linha): `progress`, `results`
+    (as vagas aprovadas pela IA em cada lote; `status`: open, sent, already ou failed), e no fim `done`. Depois que o
+    stream começa o status HTTP não muda mais: uma falha chega como `error`."""
     saved_id = parse_id(savedResumeId, "Currículo salvo") if savedResumeId else None
-    found = await c.recommendation_service.recommend(actor, file.filename if file else None, data, applyToAll,
-                                                     saved_id)
-    vacancies = []
-    for r in found:
-        vacancies.append({**v.vacancy_view(await c.vacancy_service.view(r.vacancy), False),
-                          "score": round(r.score, 4), "status": r.status,
-                          **({"error": r.error} if r.error else {})})
-    return {"sent": sum(1 for r in found if r.status == "sent"),
-            "failed": sum(1 for r in found if r.status == "failed"), "vacancies": vacancies}
+    search = await c.recommendation_service.prepare(actor, saved_id)
+
+    async def events():
+        async for event in c.recommendation_service.stream(actor, search, applyToAll):
+            yield await _event(c, event)
+
+    return ndjson(events(), f"Recomendação para {actor.email}")

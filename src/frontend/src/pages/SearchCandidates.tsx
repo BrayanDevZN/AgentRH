@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { EyeIcon, MailPlusIcon, SearchIcon, UsersIcon } from "lucide-react"
 import { CandidateViewDialog } from "@/components/CandidateViewDialog"
 import { PageHeader } from "@/components/PageHeader"
@@ -8,7 +8,6 @@ import { Card } from "@/components/ui/card"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
 import { api, errorMessage } from "@/lib/api"
@@ -25,6 +24,11 @@ export default function SearchCandidates() {
   const [searching, setSearching] = useState(false)
   const [inviting, setInviting] = useState<number | null>(null)
   const [viewing, setViewing] = useState<number | null>(null)
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
+  const running = useRef<AbortController | null>(null)
+
+  // Sair da página cancela a busca: a API para de chamar a IA.
+  useEffect(() => () => running.current?.abort(), [])
 
   const { data } = useQuery(async () => {
     // Quem busca: o admin em qualquer empresa; os demais, nas empresas em que têm a permissão de candidaturas.
@@ -44,14 +48,45 @@ export default function SearchCandidates() {
 
   async function search() {
     if (vacancyId === null) return
+    running.current?.abort()
+    const controller = new AbortController()
+    running.current = controller
     setSearching(true)
+    setProgress(null)
+    setResults([])
     try {
-      setResults(await api.candidates.search(vacancyId))
+      await api.candidates.search(
+        vacancyId,
+        (update) => {
+          if (controller.signal.aborted) return
+          if (update.type === "progress") setProgress({ done: update.done, total: update.total })
+          if (update.type === "results") {
+            setProgress({ done: update.done, total: update.total })
+            setResults((list) => [...(list ?? []), ...update.candidates]) // os lotes já chegam na ordem do reranking
+          }
+          if (update.type === "done" && update.unevaluated > 0) {
+            toast.add({ title: `${update.unevaluated} currículo(s) não puderam ser avaliados`, description: "Busque de novo em instantes.", type: "error" })
+          }
+        },
+        controller.signal,
+      )
     } catch (error) {
-      toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
+      if (!controller.signal.aborted) toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
     } finally {
-      setSearching(false)
+      if (running.current === controller) {
+        setSearching(false)
+        setProgress(null)
+      }
     }
+  }
+
+  /** Trocar de empresa ou de vaga descarta a busca em andamento e o resultado dela. */
+  function reset() {
+    running.current?.abort()
+    running.current = null
+    setSearching(false)
+    setProgress(null)
+    setResults(null)
   }
 
   async function invite(candidate: Candidate) {
@@ -76,7 +111,7 @@ export default function SearchCandidates() {
     <>
       <PageHeader
         title="Buscar candidatos"
-        description="Escolha a empresa e a vaga: o sistema procura, entre os currículos salvos, os que mais combinam."
+        description="Escolha a empresa e a vaga: o sistema procura os currículos salvos mais parecidos, e a IA mostra os que servem para a vaga."
       />
 
       <Card className="grid gap-4 p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
@@ -88,7 +123,7 @@ export default function SearchCandidates() {
             onValueChange={(value) => {
               setCompanyId(value ? Number(value) : null)
               setVacancyId(null)
-              setResults(null)
+              reset()
             }}
           >
             <SelectTrigger id="search-company" className="w-full">
@@ -112,7 +147,7 @@ export default function SearchCandidates() {
             value={vacancyId === null ? null : String(vacancyId)}
             onValueChange={(value) => {
               setVacancyId(value ? Number(value) : null)
-              setResults(null)
+              reset()
             }}
             disabled={companyId === null}
           >
@@ -149,11 +184,12 @@ export default function SearchCandidates() {
       )}
 
       {searching && (
-        <div className="grid gap-3">
-          {[0, 1, 2].map((i) => (
-            <Skeleton key={i} className="h-20 rounded-xl" />
-          ))}
-        </div>
+        <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+          <Spinner />
+          {progress && progress.total > 0
+            ? `A IA está conferindo os currículos: ${progress.done} de ${progress.total}`
+            : "Procurando currículos parecidos..."}
+        </p>
       )}
 
       {!searching && results !== null && results.length === 0 && (
@@ -168,7 +204,7 @@ export default function SearchCandidates() {
         </Empty>
       )}
 
-      {!searching && results !== null && results.length > 0 && (
+      {results !== null && results.length > 0 && (
         <div className="grid gap-3">
           {results.map((c) => (
             <Card key={c.saved_resume_id} className="flex-row flex-wrap items-center gap-3 p-4">

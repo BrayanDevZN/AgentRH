@@ -42,6 +42,7 @@ RATE_WINDOW = timedelta(seconds=60)
 CACHE_TIMEOUT = 0.3
 CACHE_PAUSE = 30.0
 SCAN_BATCH = 100
+EMPTY_LIST = ""  # marcador de lista vazia (um item em JSON nunca é texto vazio)
 
 
 def _ms(ttl: timedelta) -> int:
@@ -208,6 +209,43 @@ class CacheManager(RedisConnection):
             await asyncio.wait_for(self.client.set(key, text, px=_ms(ttl)), CACHE_TIMEOUT)
         except Exception as e:  # noqa: BLE001
             self._cache_trip(f"gravar {key}", e)
+
+    async def cache_list_get(self, key: str) -> list | None:
+        """Os itens guardados por cache_list_set (pode ser uma lista vazia), ou None se não há."""
+        if self._cache_paused():
+            return None
+        try:
+            items = await asyncio.wait_for(self.client.lrange(key, 0, -1), CACHE_TIMEOUT)
+        except Exception as e:  # noqa: BLE001
+            self._cache_trip(f"ler a lista {key}", e)
+            return None
+        if not items:
+            return None
+        try:
+            return [json.loads(item) for item in items if item != EMPTY_LIST]
+        except ValueError:
+            log.warning("Cache %s: lista ilegível, apagada", key)
+            await self.cache_evict(key)
+            return None
+
+    async def cache_list_set(self, key: str, items: list, ttl: timedelta) -> None:
+        """Grava a lista inteira de uma vez, numa transação (nunca fica pela metade nem sem prazo). O Redis não guarda
+        lista vazia, então ela vira um marcador."""
+        if self._cache_paused():
+            return
+        try:
+            values = [json.dumps(item) for item in items] or [EMPTY_LIST]
+        except (TypeError, ValueError) as e:
+            log.warning("Cache %s: valor não serializável, ignorado (%r)", key, e)
+            return
+        try:
+            async with self.client.pipeline(transaction=True) as pipe:
+                pipe.delete(key)
+                pipe.rpush(key, *values)
+                pipe.pexpire(key, _ms(ttl))
+                await asyncio.wait_for(pipe.execute(), CACHE_TIMEOUT)
+        except Exception as e:  # noqa: BLE001
+            self._cache_trip(f"gravar a lista {key}", e)
 
     async def cache_evict(self, *keys: str) -> None:
         """A invalidação não respeita a pausa: apagar é o que evita dado velho, então sempre tenta."""

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react"
+import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Link } from "react-router-dom"
 import { CalendarIcon, CheckCircle2Icon, EyeIcon, FileTextIcon, SparklesIcon, TriangleAlertIcon, UploadIcon } from "lucide-react"
 import { PageHeader } from "@/components/PageHeader"
@@ -71,6 +71,11 @@ export default function RecommendationsPage() {
   const [applying, setApplying] = useState<number | null>(null)
   const [result, setResult] = useState<Recommendations | null>(null)
   const [viewing, setViewing] = useState<Recommended | null>(null)
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
+  const search = useRef<AbortController | null>(null)
+
+  // Sair da página cancela a busca: a API para de chamar a IA.
+  useEffect(() => () => search.current?.abort(), [])
 
   // Os currículos vêm dos salvos. Sem nenhum, a página já pede para cadastrar o primeiro.
   useEffect(() => {
@@ -87,26 +92,61 @@ export default function RecommendationsPage() {
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
     if (selected === null) return
+    search.current?.abort()
+    const controller = new AbortController()
+    search.current = controller
     setBusy(true)
+    setProgress(null)
+    setResult({ sent: 0, failed: 0, vacancies: [] })
     try {
-      const found = await api.recommendations.find(selected, applyToAll)
-      found.vacancies.sort((a, b) => b.score - a.score) // da mais para a menos parecida
-      setResult(found)
-      if (applyToAll && found.sent > 0) {
-        toast.add({
-          title: `Currículo enviado para ${found.sent} ${found.sent === 1 ? "vaga" : "vagas"}`,
-          description: "A IA está analisando. Acompanhe em Minhas candidaturas.",
-          type: "success",
-        })
-      }
-      if (found.failed > 0) {
-        toast.add({ title: `${found.failed} candidatura(s) não foram enviadas`, description: "Veja os avisos nas vagas.", type: "error" })
-      }
+      await api.recommendations.find(
+        selected,
+        applyToAll,
+        (update) => {
+          if (controller.signal.aborted) return
+          if (update.type === "progress") setProgress({ done: update.done, total: update.total })
+          if (update.type === "results") {
+            setProgress({ done: update.done, total: update.total })
+            setResult((current) => current && {
+              ...current,
+              vacancies: [...current.vacancies, ...update.vacancies].sort((a, b) => b.score - a.score), // da mais para a menos parecida
+            })
+          }
+          if (update.type !== "done") return
+          setResult((current) => current && { ...current, sent: update.sent, failed: update.failed })
+          if (applyToAll && update.sent > 0) {
+            toast.add({
+              title: `Currículo enviado para ${update.sent} ${update.sent === 1 ? "vaga" : "vagas"}`,
+              description: "A IA está analisando. Acompanhe em Minhas candidaturas.",
+              type: "success",
+            })
+          }
+          if (update.failed > 0) {
+            toast.add({ title: `${update.failed} candidatura(s) não foram enviadas`, description: "Veja os avisos nas vagas.", type: "error" })
+          }
+          if (update.unevaluated > 0) {
+            toast.add({ title: `${update.unevaluated} vaga(s) não puderam ser avaliadas`, description: "Busque de novo em instantes.", type: "error" })
+          }
+        },
+        controller.signal,
+      )
     } catch (error) {
-      toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
+      if (!controller.signal.aborted) toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
     } finally {
-      setBusy(false)
+      if (search.current === controller) {
+        setBusy(false)
+        setProgress(null)
+      }
     }
+  }
+
+  /** Trocar de currículo descarta a busca em andamento e o resultado dela. */
+  function reset() {
+    search.current?.abort()
+    search.current = null
+    setBusy(false)
+    setProgress(null)
+    setResult(null)
   }
 
   async function applyTo(item: Recommended) {
@@ -152,7 +192,7 @@ export default function RecommendationsPage() {
                   setSaved([created, ...saved])
                   setSelected(created.id)
                   setCreating(false)
-                  setResult(null)
+                  reset()
                 }}
                 onCancel={saved.length > 0 ? () => setCreating(false) : undefined}
               />
@@ -166,7 +206,7 @@ export default function RecommendationsPage() {
                   value={selected === null ? null : String(selected)}
                   onValueChange={(value) => {
                     setSelected(value ? Number(value) : null)
-                    setResult(null)
+                    reset()
                   }}
                 >
                   <SelectTrigger id="recommend-resume" className="w-full">
@@ -197,10 +237,10 @@ export default function RecommendationsPage() {
                   onChange={(e) => setApplyToAll(e.target.checked)}
                 />
                 <span>
-                  <span className="font-medium">Enviar meu currículo para todas as vagas encontradas</span>
+                  <span className="font-medium">Enviar meu currículo para todas as vagas aprovadas</span>
                   <span className="block text-xs text-muted-foreground">
-                    Assim que as vagas forem achadas, o currículo já é enviado para cada uma (menos as que você já se
-                    candidatou). Cada empresa recebe a sua candidatura.
+                    Assim que cada vaga for aprovada pela IA, o currículo já é enviado para ela (menos as que você já se
+                    candidatou). Se você sair da página no meio, o que já foi enviado continua enviado.
                   </span>
                 </span>
               </label>
@@ -213,13 +253,22 @@ export default function RecommendationsPage() {
         </CardContent>
       </Card>
 
-      {result && result.vacancies.length === 0 && (
+      {busy && (
+        <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+          <Spinner />
+          {progress && progress.total > 0
+            ? `A IA está conferindo as vagas: ${progress.done} de ${progress.total}`
+            : "Procurando vagas parecidas..."}
+        </p>
+      )}
+
+      {!busy && result && result.vacancies.length === 0 && (
         <Empty>
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <FileTextIcon />
             </EmptyMedia>
-            <EmptyTitle>Nenhuma vaga parecida</EmptyTitle>
+            <EmptyTitle>Nenhuma vaga para esse currículo</EmptyTitle>
             <EmptyDescription>Não há vagas abertas que combinem com esse currículo agora. Volte mais tarde.</EmptyDescription>
           </EmptyHeader>
         </Empty>

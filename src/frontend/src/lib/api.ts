@@ -2,7 +2,7 @@
 // por isso os cookies HttpOnly de sessão funcionam). Os tokens nunca passam pelo JavaScript.
 
 import type {
-  Company, CompanyMember, CompanyPermission, Gender, Inbox, Invitation, Recommendations, Resume, ResumeStatus, SavedResume, Candidate, CandidateDetail, VacancyInvite, Role, SignupData, User,
+  Company, CompanyMember, CompanyPermission, Gender, Inbox, Invitation, RecommendationEvent, Resume, ResumeStatus, SavedResume, Candidate, CandidateDetail, CandidateEvent, VacancyInvite, Role, SignupData, User,
   Vacancy,
 } from "@/lib/types"
 
@@ -122,6 +122,27 @@ function upload<T = void>(path: string, method: string, form: FormData): Promise
     const text = await response.text()
     return (text ? JSON.parse(text) : undefined) as T
   })
+}
+
+/** Lê uma resposta em NDJSON, entregando cada evento. Termina no `done`; `error` ou corte no meio viram exceção. */
+async function readStream<T extends { type: string; message?: string }>(response: Response, onEvent: (event: T) => void) {
+  const reader = response.body!.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ""
+  for (;;) {
+    const { done, value } = await reader.read()
+    buffer += decoder.decode(value, { stream: !done })
+    const lines = buffer.split("\n")
+    buffer = lines.pop() ?? ""
+    for (const line of lines) {
+      if (!line.trim()) continue
+      const event = JSON.parse(line) as T
+      if (event.type === "error") throw new ApiError(event.message ?? "A busca falhou.")
+      onEvent(event)
+      if (event.type === "done") return
+    }
+    if (done) throw new ApiError("A busca foi interrompida. Tente de novo.")
+  }
 }
 
 export type CompanyInput = {
@@ -449,21 +470,21 @@ export const api = {
   },
 
   recommendations: {
-    // POST /recommendations (multipart: um currículo salvo, ou file, e applyToAll). Devolve as vagas mais parecidas
-    // com o currículo; com applyToAll, ele já é enviado para todas elas.
-    find(source: File | number, applyToAll = false): Promise<Recommendations> {
+    // POST /recommendations (multipart: savedResumeId e applyToAll). A resposta é um stream com um JSON por linha:
+    // as vagas aprovadas pela IA chegam em lotes, e cada evento é entregue a onEvent.
+    async find(savedResumeId: number, applyToAll: boolean, onEvent: (event: RecommendationEvent) => void, signal?: AbortSignal): Promise<void> {
       const form = new FormData()
-      if (typeof source === "number") form.append("savedResumeId", String(source))
-      else form.append("file", source)
+      form.append("savedResumeId", String(savedResumeId))
       form.append("applyToAll", String(applyToAll))
-      return upload<Recommendations>("/recommendations", "POST", form)
+      const response = await request("/recommendations", { method: "POST", body: form, signal })
+      await readStream(response, onEvent)
     },
   },
 
   candidates: {
-    // GET /candidates/search?vacancyId=: os currículos salvos que mais combinam com a vaga
-    search(vacancyId: number): Promise<Candidate[]> {
-      return call<Candidate[]>(`/candidates/search?vacancyId=${vacancyId}`)
+    // GET /candidates/search?vacancyId=: stream com os currículos salvos que a IA aprovou para a vaga, em lotes
+    async search(vacancyId: number, onEvent: (event: CandidateEvent) => void, signal?: AbortSignal): Promise<void> {
+      await readStream(await request(`/candidates/search?vacancyId=${vacancyId}`, { signal }), onEvent)
     },
 
     // GET /candidates/{id}: o texto do currículo

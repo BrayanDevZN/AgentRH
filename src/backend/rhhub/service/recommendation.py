@@ -1,25 +1,31 @@
-"""Recomendação de vagas: o candidato envia o currículo, o sistema lê o texto, gera os embeddings e devolve as vagas
-mais parecidas. Opcionalmente já envia o currículo para todas elas."""
+"""Recomendação de vagas: o candidato escolhe um currículo salvo, o sistema busca as vagas mais parecidas (vetor +
+reranking) e a IA confere, uma a uma, se o currículo serve para cada vaga. As aprovadas saem em lotes, à medida que
+ficam prontas. Opcionalmente já envia o currículo para elas.
+
+A lista de aprovadas fica 60 s no cache, e só é gravada quando a busca termina inteira e sem erro."""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 import exceptions as ex
 from logs import log as _log
 from repository.database.models import User, Vacancy
 
-from .resume import MAX_BYTES
+from .analyze import MAX_RESUME_CHARS
+from .match import CACHE_TTL, Evaluated, Progress, ask_match, evaluate_in_batches
 
 log = _log.getChild("service.recommendation")
 
-RESULTS = 10          # vagas devolvidas
+RESULTS = 20          # vagas que passam para o filtro da IA
 MIN_SCORE = 0.25      # similaridade mínima (cosseno, 0 a 1): abaixo disso a vaga não tem relação com o currículo
 CANDIDATES = 40       # quantas vagas o vetor traz para o reranking ordenar
 CHUNK_CHARS = 500     # o modelo lê pouco texto por vez: o currículo vai em trechos
 MIN_CHUNK_CHARS = 40
 MAX_CHUNKS = 8
+PROMPTS = ("vacancy_match",)
 
 
 def chunks(text: str) -> list[str]:
@@ -49,61 +55,154 @@ class Recommendation:
     error: str | None = None
 
 
+@dataclass(frozen=True)
+class Search:
+    """O que a busca já resolveu antes de começar a responder."""
+
+    saved_resume_id: int
+    candidates: list[tuple[Vacancy, float]]  # na ordem do reranking; vindo do cache, já são as aprovadas
+    resume_text: str = ""
+    cached: bool = False
+
+
+@dataclass(frozen=True)
+class Batch:
+    items: list[Recommendation]
+    done: int
+    total: int
+
+
+@dataclass(frozen=True)
+class Finished:
+    sent: int
+    failed: int
+    unevaluated: int  # vagas que a IA não conseguiu avaliar (erro, não recusa)
+    cached: bool
+
+
+def cache_key(user_id: int, saved_resume_id: int) -> str:
+    return f"match:{user_id}:{saved_resume_id}"
+
+
+def match_input(resume_text: str, vacancy: Vacancy) -> str:
+    """O currículo vem primeiro: é igual em todas as chamadas, e o servidor do modelo pode reaproveitar o começo."""
+    job = f"JOB_DESCRIPTION:\nTitle: {vacancy.name}\n{vacancy.description}"
+    if vacancy.requirements is not None:
+        job += f"\n\nREQUIREMENTS:\n{vacancy.requirements}"
+    if vacancy.responsibilities is not None:
+        job += f"\n\nRESPONSIBILITIES:\n{vacancy.responsibilities}"
+    return f"CANDIDATE_RESUME:\n{resume_text}\n\n{job}"
+
+
 class RecommendationService:
     def __init__(self, vacancy_vector_store, extractor, vacancy_aside, resume_aside, resume_service, clock,
-                 saved_resume_aside=None):
+                 saved_resume_aside, agent, cache):
         self.store, self.extractor, self.vacancies = vacancy_vector_store, extractor, vacancy_aside
-        self.resumes, self.resume_service, self.clock, self.saved = resume_aside, resume_service, clock, saved_resume_aside
+        self.resumes, self.resume_service, self.clock = resume_aside, resume_service, clock
+        self.saved, self.agent, self.cache = saved_resume_aside, agent, cache
 
-    async def recommend(self, actor: User, file_name: str | None, content: bytes | None, apply_all: bool = False,
-                        saved_resume_id: int | None = None) -> list[Recommendation]:
-        """O currículo vem de um arquivo enviado ou de um currículo salvo do próprio candidato."""
-        if saved_resume_id is not None and not content:
-            found = await self.saved.find_by_id(saved_resume_id) if self.saved else None
-            file = await self.saved.find_file(saved_resume_id) if found else None
-            if found is None or file is None or found.user_id != actor.id:
-                raise ex.NotFound("Currículo salvo não encontrado.")
-            content, file_name = file[0], file[1]
-        if not content:
-            raise ex.Invalid("Envie o currículo.")
-        if len(content) > MAX_BYTES:
-            raise ex.Invalid("O currículo pode ter no máximo 5 MB.")
-        type_ = self.extractor.detect(content)
-        if type_ is None:
-            raise ex.Invalid("O currículo precisa ser PDF ou DOCX.")
-        text = await asyncio.to_thread(self.extractor.extract, content, type_)
-        if not text.strip():
-            raise ex.Unprocessable("Não encontrei texto nesse currículo. Se for um PDF escaneado, envie outro.")
+    async def prepare(self, actor: User, saved_resume_id: int | None) -> Search:
+        """Tudo o que pode falhar com um status HTTP, antes de o stream começar: confere o dono do currículo, olha o
+        cache e, sem ele, lê o arquivo e faz a busca por similaridade com reranking."""
+        if saved_resume_id is None:
+            raise ex.Invalid("Escolha um currículo salvo.")
+        found = await self.saved.find_by_id(saved_resume_id)
+        if found is None or found.user_id != actor.id:
+            raise ex.NotFound("Currículo salvo não encontrado.")
 
-        # Busca com folga: as encerradas saem depois e ainda sobram vagas para devolver.
+        cached = await self.cache.cache_list_get(cache_key(actor.id, saved_resume_id))
+        if cached is not None:
+            log.info("Recomendação para %s: %d vaga(s) do cache", actor.email, len(cached))
+            return Search(saved_resume_id, await self._from_cache(cached), cached=True)
+
+        text = await self._read(saved_resume_id)
+        # Busca com folga: as encerradas saem depois e ainda sobram vagas para o filtro.
         hits = await self.store.query_many(chunks(text), limit=RESULTS * 2, min_score=MIN_SCORE,
                                            candidates=CANDIDATES)
         by_id = {v.id: v for v in await self.vacancies.find_all()}
-        applied = {r.vacancy_id for r in await self.resumes.find_by_user_id(actor.id)}
         now = self.clock()
-        found_vacancies = [(by_id[h["vacancy_id"]], h["score"]) for h in hits
-                           if h["vacancy_id"] in by_id and not by_id[h["vacancy_id"]].is_expired(now)]
-        # O reranking escolhe quais vagas entram; a lista sai da mais para a menos parecida (a nota mostrada)
-        found_vacancies = sorted(found_vacancies, key=lambda item: item[1], reverse=True)[:RESULTS]
-        log.info("Recomendação para %s: %d vaga(s)", actor.email, len(found_vacancies))
+        candidates = [(by_id[h["vacancy_id"]], h["score"]) for h in hits
+                      if h["vacancy_id"] in by_id and not by_id[h["vacancy_id"]].is_expired(now)][:RESULTS]
+        log.info("Recomendação para %s: %d vaga(s) para a IA avaliar", actor.email, len(candidates))
+        return Search(saved_resume_id, candidates, text[:MAX_RESUME_CHARS])
 
-        result = []
-        for vacancy, score in found_vacancies:
-            if vacancy.id in applied:
-                result.append(Recommendation(vacancy, score, "already"))
-            elif not apply_all:
-                result.append(Recommendation(vacancy, score, "open"))
-            else:
-                result.append(await self._apply(actor, vacancy, score, file_name, content))
-        return result
+    async def stream(self, actor: User, search: Search,
+                     apply_all: bool = False) -> AsyncIterator[Progress | Batch | Finished]:
+        """Avalia de BATCH_SIZE em BATCH_SIZE e entrega as aprovadas de cada lote. Se quem consome parar no meio
+        (a pessoa fechou a tela), as tarefas em andamento são canceladas e nada vai para o cache."""
+        total = len(search.candidates)
+        applied = {r.vacancy_id for r in await self.resumes.find_by_user_id(actor.id)}
+        approved: list[Recommendation] = []
+        unevaluated = 0
+        yield Progress(0, total)
 
-    async def _apply(self, actor: User, vacancy: Vacancy, score: float, file_name, content: bytes) -> Recommendation:
+        async for event in self._evaluated(search):
+            if isinstance(event, Progress):
+                yield event
+                continue
+            for (vacancy, _), error in event.failed:
+                unevaluated += 1
+                log.error("Vaga %s não avaliada para %s: %r", vacancy.id, actor.email, error)
+            items = []
+            for vacancy, score in event.approved:
+                if vacancy.id in applied:
+                    items.append(Recommendation(vacancy, score, "already"))
+                elif apply_all:
+                    items.append(await self._apply(actor, vacancy, score, search.saved_resume_id))
+                else:
+                    items.append(Recommendation(vacancy, score, "open"))
+            approved.extend(items)
+            yield Batch(items, event.done, total)
+
+        if not search.cached and not unevaluated:
+            await self.cache.cache_list_set(cache_key(actor.id, search.saved_resume_id),
+                                            [{"id": r.vacancy.id, "score": r.score} for r in approved], CACHE_TTL)
+        yield Finished(sum(r.status == "sent" for r in approved), sum(r.status == "failed" for r in approved),
+                       unevaluated, search.cached)
+
+    async def _evaluated(self, search: Search) -> AsyncIterator[Progress | Evaluated]:
+        total = len(search.candidates)
+        if search.cached:  # o que vem do cache já foi avaliado: sai de uma vez
+            if total:
+                yield Evaluated(search.candidates, [], total, total)
+            return
+
+        async def evaluate(candidate) -> bool:
+            vacancy = candidate[0]
+            return await ask_match(self.agent, match_input(search.resume_text, vacancy), PROMPTS, f"Vaga {vacancy.id}")
+
+        async for event in evaluate_in_batches(search.candidates, evaluate):
+            yield event
+
+    async def _read(self, saved_resume_id: int) -> str:
+        file = await self.saved.find_file(saved_resume_id)
+        if file is None:
+            raise ex.NotFound("Currículo salvo não encontrado.")
+        type_ = self.extractor.detect(file[0])
+        if type_ is None:
+            raise ex.Invalid("O currículo precisa ser PDF ou DOCX.")
+        text = await asyncio.to_thread(self.extractor.extract, file[0], type_)
+        if not text.strip():
+            raise ex.Unprocessable("Não encontrei texto nesse currículo. Se for um PDF escaneado, envie outro.")
+        return text
+
+    async def _from_cache(self, items: list) -> list[tuple[Vacancy, float]]:
+        """As vagas guardadas, sem as que foram apagadas ou encerradas nesse meio tempo."""
+        now, found = self.clock(), []
+        for item in items:
+            vacancy = await self.vacancies.find_by_id(item["id"])
+            if vacancy is not None and not vacancy.is_expired(now):
+                found.append((vacancy, item["score"]))
+        return found
+
+    async def _apply(self, actor: User, vacancy: Vacancy, score: float, saved_resume_id: int) -> Recommendation:
         try:
-            await self.resume_service.submit(actor, vacancy.id, file_name, content)
+            await self.resume_service.submit(actor, vacancy.id, None, None, saved_resume_id)
             return Recommendation(vacancy, score, "sent")
         except ex.Conflict:
             return Recommendation(vacancy, score, "already")
         except ex.AppException as e:
+            log.warning("Candidatura automática à vaga %s recusada: %s", vacancy.id, e.message)
             return Recommendation(vacancy, score, "failed", e.message)
         except Exception as e:  # noqa: BLE001
             log.warning("Candidatura automática à vaga %s falhou: %r", vacancy.id, e)

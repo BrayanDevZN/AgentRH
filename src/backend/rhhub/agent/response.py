@@ -78,12 +78,12 @@ class Agent:
 
 
 class FixedAgent:
-    """ENVIRONMENT=test: devolve sempre aprovado, no formato do prompt, sem chamar a rede."""
+    """ENVIRONMENT=test: devolve sempre aprovado, no formato do prompt (análise ou filtros de compatibilidade), sem chamar a rede."""
 
     name = "fixed"
 
     async def respond(self, user_input: str, prompts: Sequence[str] = ()) -> str:
-        return FIXED_RESPONSE
+        return "match" if any(p.endswith("_match") for p in prompts) else FIXED_RESPONSE
 
     async def complete(self, system_prompt: str, user_input: str) -> str:
         return FIXED_RESPONSE

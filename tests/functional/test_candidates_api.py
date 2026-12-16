@@ -1,4 +1,7 @@
 import asyncio
+import json
+
+import pytest
 
 from tests.functional.conftest import signup
 from tests.integration.test_adapters import pdf_with_text
@@ -11,6 +14,24 @@ def save(client, title="Python", content=CV):
     r = client.post("/api/saved-resumes", data={"title": title}, files={"file": ("cv.pdf", content, "application/pdf")})
     assert r.status_code == 201, r.text
     return r.json()["id"]
+
+
+def search(client, vacancy):
+    """(candidatos aprovados, último evento)."""
+    r = client.get("/api/candidates/search", params={"vacancyId": vacancy["id"]})
+    assert r.status_code == 200, r.text
+    events = [json.loads(line) for line in r.text.splitlines()]
+    return [c for e in events if e["type"] == "results" for c in e["candidates"]], events[-1]
+
+
+class Answers:
+    def __init__(self, answer):
+        self.answer, self.calls = answer, 0
+
+    async def respond(self, user_input, prompts=()):
+        assert prompts == ("candidate_match",) and user_input.startswith("JOB_DESCRIPTION:")
+        self.calls += 1
+        return self.answer
 
 
 def index(env, saved_id, action="upsert"):
@@ -48,12 +69,11 @@ def test_reconcile_acerta_o_qdrant(env, ana):
     assert asyncio.run(env.container.resume_indexing_service.reconcile()) == (0, 1)
 
 
+@pytest.mark.llm
 def test_buscar_candidatos_para_a_vaga(env, admin, ana, vacancy):
     rid = save(ana)
     index(env, rid)
-    r = admin.get("/api/candidates/search", params={"vacancyId": vacancy["id"]})
-    assert r.status_code == 200
-    (hit,) = r.json()
+    (hit,), _ = search(admin, vacancy)
     assert hit["saved_resume_id"] == rid and hit["candidate_name"] == "Ana" and 0 < hit["score"] <= 1
     assert "email" not in hit
 
@@ -68,7 +88,23 @@ def test_busca_esconde_quem_ja_se_candidatou(env, admin, ana, vacancy):
     rid = save(ana)
     index(env, rid)
     ana.post("/api/resumes", data={"vacancyId": str(vacancy["id"]), "savedResumeId": str(rid)})
-    assert admin.get("/api/candidates/search", params={"vacancyId": vacancy["id"]}).json() == []
+    assert search(admin, vacancy)[0] == []
+
+
+@pytest.mark.llm
+def test_recusado_pela_ia_nao_aparece_e_o_cache_evita_nova_chamada(env, admin, ana, vacancy):
+    index(env, save(ana))
+    agent = env.container.candidate_search.agent = Answers("no_match")
+    assert search(admin, vacancy) == ([], {"type": "done", "unevaluated": 0, "cached": False})
+    assert search(admin, vacancy)[1]["cached"] is True and agent.calls == 1
+
+
+@pytest.mark.llm
+def test_erro_da_ia_na_busca_de_candidatos_nao_vai_para_o_cache(env, admin, ana, vacancy):
+    index(env, save(ana))
+    env.container.candidate_search.agent = Answers("talvez")
+    assert search(admin, vacancy)[1]["unevaluated"] == 1
+    assert search(admin, vacancy)[1]["cached"] is False
 
 
 def test_ver_curriculo_abre_o_arquivo_e_mostra_o_conteudo(env, admin, ana):
@@ -81,6 +117,7 @@ def test_ver_curriculo_abre_o_arquivo_e_mostra_o_conteudo(env, admin, ana):
     assert admin.get("/api/candidates/999").status_code == 404
 
 
+@pytest.mark.llm
 def test_convite_aceitar_vira_candidatura(env, admin, ana, vacancy):
     rid = save(ana)
     index(env, rid)
@@ -88,7 +125,7 @@ def test_convite_aceitar_vira_candidatura(env, admin, ana, vacancy):
     assert r.status_code == 201 and r.json()["status"] == "pending"
     invite_id = r.json()["id"]
     assert admin.post("/api/vacancy-invitations", json={"vacancyId": vacancy["id"], "savedResumeId": rid}).status_code == 409
-    assert admin.get("/api/candidates/search", params={"vacancyId": vacancy["id"]}).json()[0]["invite_status"] == "pending"
+    assert search(admin, vacancy)[0][0]["invite_status"] == "pending"
     (mine,) = ana.get("/api/vacancy-invitations/me").json()
     assert mine["vacancy_name"] == "Dev Python" and mine["company_name"] == "Acme" and mine["resume_title"] == "Python"
     assert any(n["link"] == "/convites" for n in ana.get("/api/notifications").json()["items"])

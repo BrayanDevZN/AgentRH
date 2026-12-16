@@ -69,6 +69,13 @@ export type Candidate = {
   invite_status?: InviteStatus // só quando a empresa já convidou
 }
 
+/** Uma linha do stream de /candidates/search. */
+export type CandidateEvent =
+  | { type: "progress"; done: number; total: number }
+  | { type: "results"; candidates: Candidate[]; done: number; total: number }
+  | { type: "done"; unevaluated: number; cached: boolean }
+  | { type: "error"; message: string }
+
 export type CandidateDetail = {
   saved_resume_id: number
   title: string
@@ -149,6 +156,13 @@ export type Recommended = Vacancy & {
 }
 
 export type Recommendations = { sent: number; failed: number; vacancies: Recommended[] }
+
+/** Uma linha do stream de /recommendations. */
+export type RecommendationEvent =
+  | { type: "progress"; done: number; total: number }
+  | { type: "results"; vacancies: Recommended[]; done: number; total: number }
+  | { type: "done"; sent: number; failed: number; unevaluated: number; cached: boolean }
+  | { type: "error"; message: string }
 
 export type CompanyPermission = "vacancies" | "resumes" | "members" | "company"
 

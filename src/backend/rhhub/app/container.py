@@ -90,10 +90,11 @@ class Container:
             self.access, notifier, a.company_aside, clock)
         self.recommendation_service = RecommendationService(
             self.vector.vacancy_vector_store, self.extractor, a.vacancy_aside, a.resume_aside, self.resume_service,
-            clock, a.saved_resume_aside)
+            clock, a.saved_resume_aside, self.agent, self.cache)
         self.candidate_search = CandidateSearchService(
             self.vector.resume_vector_store, a.saved_resume_aside, a.user_aside, a.vacancy_aside, a.resume_aside,
-            a.vacancy_invitation_aside, self.access, self.extractor)
+            a.vacancy_invitation_aside, self.access, self.extractor, self.agent,
+            self.cache)
         # ---- usados pelo consumer ----
         self.analyze = AnalyzeResumeService(
             a.resume_aside, a.vacancy_aside, a.user_aside, self.extractor, self.agent,
