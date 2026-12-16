@@ -311,9 +311,8 @@ AgentRH/
 │           ├── components/         # layout, sino, etapas, tabela de candidaturas, ui/
 │           └── lib/                # api.ts (cliente HTTP), auth, tipos, formatação
 ├── tests/                          # unit, integration e functional (pytest)
-├── Dockerfile · Dockerfile.Api · Dockerfile.Consumer · Dockerfile.kafka · Dockerfile.front
+├── Dockerfile.Api · Dockerfile.Consumer · Dockerfile.kafka · Dockerfile.front
 ├── compose.yml                     # Postgres, Redis, Qdrant, Kafka, API, consumer e front
-├── railway.*.json                  # configuração de cada serviço no Railway
 └── .github/                        # CI, templates de PR e issue, dependabot, CODEOWNERS
 ```
 
@@ -389,11 +388,20 @@ Os testes ficam em `tests/` e são divididos em **três categorias**, uma por pa
 | **Unit** | `tests/unit` | Regras de domínio, JWT, política de acesso, etapas, validações, configuração, composição de e-mail | Nada: roda só na memória |
 | **Integration** | `tests/integration` | Uma peça de infraestrutura de cada vez: repositórios e migração de tabelas em SQLite, Redis em memória, cache, consumo Kafka com retry e DLQ, clientes HTTP (Google, LLM), leitura de PDF e DOCX | Nada externo; o teste com Kafka real só roda se `KAFKA_TEST_URL` estiver definido |
 | **Functional** | `tests/functional` | O sistema por fora: a API HTTP inteira (login, vagas, etapas, candidaturas, notificações, administração, retorno do Google) e o fluxo completo candidatura → fila → análise → e-mail | Nada externo |
+
+Com as dependências instaladas (`src/backend/requirements.txt`, ver [Como rodar](#-como-rodar)), ative o ambiente:
+
+```bash
+source .venv/bin/activate
+```
+
 ```bash
 python -m pytest tests -q                  # tudo
 python -m pytest tests/unit -q             # só unit
 python -m pytest tests -m integration -q   # só integration
 python -m pytest tests -m functional -q    # só functional
+python -m pytest tests -m llm -q           # só os que passam pelo agente de IA
+python -m pytest tests -m "not llm" -q     # sem eles, como no CI
 ```
 
 No front, o CI roda lint e build:
@@ -403,7 +411,7 @@ cd src/frontend
 npm run lint && npm run build
 ```
 
-O workflow [`ci.yml`](.github/workflows/ci.yml) roda o `pytest`, o lint e o build do front, a conferência de que `Dockerfile` e `Dockerfile.front` são idênticos e o build das imagens Docker. Roda a cada push na `main` e em todo pull request.
+O workflow [`ci.yml`](.github/workflows/ci.yml) roda o `pytest`, o lint e o build do front e o build das imagens Docker. No CI, o `pytest` pula os testes marcados com `llm` (os que passam pelo agente de IA, real ou falso). Roda a cada push na `main` e em todo pull request.
 
 ## ☁️ Deploy
 
@@ -411,9 +419,9 @@ O projeto roda no **Railway** com um serviço por Dockerfile:
 
 | Serviço | Dockerfile | Observação |
 |---|---|---|
-| Front (nginx) | `Dockerfile` | Lê `BACKEND_URL` e repassa `/api`, `/oauth2` e `/login/oauth2` |
-| API | `Dockerfile.Api` | `railway.api.json`; sobe com `KAFKA_CONSUMERS_ENABLED=false` (só publica) |
-| Consumers (análise e e-mail) | `Dockerfile.Consumer` | `railway.consumer.json` |
+| Front (nginx) | `Dockerfile.front` | Lê `BACKEND_URL` e repassa `/api`, `/oauth2` e `/login/oauth2` |
+| API | `Dockerfile.Api` | Sobe com `KAFKA_CONSUMERS_ENABLED=false` (só publica) |
+| Consumers (análise e e-mail) | `Dockerfile.Consumer` | Lê as filas; a API só publica |
 | Kafka | `Dockerfile.kafka` | Precisa de um **volume** em `/var/lib/kafka/data`, senão cada reinício apaga os tópicos |
 
 Front e API precisam responder **no mesmo domínio** (via proxy do nginx), porque os cookies de sessão são `SameSite=Strict`.

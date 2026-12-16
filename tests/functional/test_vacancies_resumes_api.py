@@ -2,8 +2,13 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from tests.support import PDF
+from sqlalchemy import update
+
+import exceptions as ex
+from agent import load_prompt
+from repository.database.models import Vacancy
 from tests.integration.test_adapters import docx_with_text, pdf_with_text
+from tests.support import PDF
 
 JPEG = b"\xff\xd8\xff\xe0" + b"x" * 40
 
@@ -49,12 +54,14 @@ def test_expiracao_da_vaga(admin, ana, vacancy):
 
 
 def test_vaga_encerrada_nao_recebe_candidaturas(env, admin, ana, vacancy):
-    from rhhub.infra.database.executor import SqlExecutor  # força a expiração direto no banco
-    past = datetime.now(timezone.utc) - timedelta(hours=1)
-    asyncio.run(env.container.sql.update("UPDATE vacancies SET expires_at = :t", {"t": past}))
-    asyncio.run(env.container.cache.evict_prefix("cache:vacancy:"))
+    async def expire():  # força a expiração direto no banco (a API só aceita data futura)
+        past = datetime.now(timezone.utc) - timedelta(hours=1)
+        async with env.container.database.session() as session:
+            await session.execute(update(Vacancy).values(expires_at=past))
+        await env.container.cache.cache_evict_prefix("cache:vacancy:")
+
+    asyncio.run(expire())
     assert apply(ana, vacancy["id"]).status_code == 422
-    assert SqlExecutor
 
 
 def test_etapas_da_vaga(admin, vacancy):
@@ -122,6 +129,7 @@ def run_analysis(env, resume_id):
     asyncio.run(env.container.analyze.execute(resume_id))
 
 
+@pytest.mark.llm
 def test_fluxo_completo_da_analise_ate_o_aviso(env, ana, admin, vacancy):
     rid = apply(ana, vacancy["id"], pdf_with_text("Engenheira Python")).json()["id"]
     run_analysis(env, rid)
@@ -137,6 +145,7 @@ def test_fluxo_completo_da_analise_ate_o_aviso(env, ana, admin, vacancy):
     assert admin.get("/api/notifications").json()["items"][0]["title"] == "Nova candidatura"
 
 
+@pytest.mark.llm
 def test_analise_de_docx_e_de_arquivo_ilegivel(env, ana, vacancy):
     rid = apply(ana, vacancy["id"], docx_with_text("Analista"), "cv.docx").json()
     assert rid["content_type"].endswith("wordprocessingml.document") and rid["file_name"] == "cv.docx"
@@ -150,6 +159,7 @@ def test_analise_de_docx_e_de_arquivo_ilegivel(env, ana, vacancy):
     assert broken.get(f"/api/resumes/{r2['id']}").json()["status"] == "aproved"
 
 
+@pytest.mark.llm
 def test_email_nao_enfileirado_devolve_para_pending(env, ana, vacancy):
     rid = apply(ana, vacancy["id"]).json()["id"]
     env.emails.fail = True
@@ -162,19 +172,20 @@ def test_email_nao_enfileirado_devolve_para_pending(env, ana, vacancy):
     assert ana.get(f"/api/resumes/{rid}").json()["status"] == "aproved"
 
 
+@pytest.mark.llm
 def test_ia_fora_do_formato_mantem_pending(env, ana, vacancy):
     class BadAi:
-        async def complete(self, system, user):
+        async def respond(self, user_input, prompts=()):
             return "resposta sem o formato"
 
-    env.container.analyze.ai = BadAi()
+    env.container.analyze.agent = BadAi()
     rid = apply(ana, vacancy["id"]).json()["id"]
-    from rhhub.domain import exceptions as ex
     with pytest.raises(ex.Unprocessable):
         run_analysis(env, rid)
     assert ana.get(f"/api/resumes/{rid}").json()["status"] == "pending" and env.emails.sent == []
 
 
+@pytest.mark.llm
 def test_resposta_invalida_volta_ao_comeco_e_gera_outra(env, ana, vacancy):
     inputs = []
     answers = iter([
@@ -184,11 +195,11 @@ def test_resposta_invalida_volta_ao_comeco_e_gera_outra(env, ana, vacancy):
     ])
 
     class FlakyAi:
-        async def complete(self, system, user):
-            inputs.append(user)
+        async def respond(self, user_input, prompts=()):
+            inputs.append(user_input)
             return next(answers)
 
-    env.container.analyze.ai = FlakyAi()
+    env.container.analyze.agent = FlakyAi()
     rid = apply(ana, vacancy["id"]).json()["id"]
     run_analysis(env, rid)
     assert len(inputs) == 3
@@ -201,41 +212,43 @@ def test_resposta_invalida_volta_ao_comeco_e_gera_outra(env, ana, vacancy):
     assert message.subject == "Seu currículo avançou"
 
 
+@pytest.mark.llm
 def test_ia_que_nunca_acerta_o_formato_para_depois_de_tres_tentativas(env, ana, vacancy):
     calls = []
 
     class BadAi:
-        async def complete(self, system, user):
+        async def respond(self, user_input, prompts=()):
             calls.append(1)
             return "aproved | Professional subject text | <!DOCTYPE html><html><body>...</body></html>"
 
-    env.container.analyze.ai = BadAi()
+    env.container.analyze.agent = BadAi()
     rid = apply(ana, vacancy["id"]).json()["id"]
-    from rhhub.domain import exceptions as ex
     with pytest.raises(ex.Unprocessable):
         run_analysis(env, rid)
     assert len(calls) == 3 and env.emails.sent == []
 
 
+@pytest.mark.llm
 def test_a_entrada_da_ia_leva_vaga_e_candidato(env, ana, vacancy):
-    prompts = []
+    sent = []
 
     class SpyAi:
-        async def complete(self, system, user):
-            prompts.append((system, user))
+        async def respond(self, user_input, prompts=()):
+            sent.append((user_input, prompts))
             return "recuse | Resultado | <!DOCTYPE html><html><body>Não foi desta vez</body></html>"
 
-    env.container.analyze.ai = SpyAi()
+    env.container.analyze.agent = SpyAi()
     rid = apply(ana, vacancy["id"], pdf_with_text("Sou cozinheira")).json()["id"]
     run_analysis(env, rid)
-    system, user = prompts[0]
-    assert "Role and mission" in system
+    user, prompts = sent[0]
+    assert "Role and mission" in load_prompt(*prompts)
     assert user.startswith("JOB_DESCRIPTION:\nTitle: Dev Python\nBackend\n\nREQUIREMENTS:\nFastAPI")
     assert "CANDIDATE_NAME: Ana" in user and "Sou cozinheira" in user
     assert ana.get(f"/api/resumes/{rid}").json()["status"] == "recuse"
     assert ana.get("/api/notifications").json()["items"][0]["title"] == "Resultado da triagem"
 
 
+@pytest.mark.llm
 def test_etapas_so_para_aprovados_e_avisa_o_candidato(env, ana, admin, vacancy):
     rid = apply(ana, vacancy["id"]).json()["id"]
     assert admin.patch(f"/api/resumes/{rid}/stage", json={"stage": "Entrevista"}).status_code == 422  # ainda pending
@@ -246,7 +259,7 @@ def test_etapas_so_para_aprovados_e_avisa_o_candidato(env, ana, admin, vacancy):
     r = admin.patch(f"/api/resumes/{rid}/stage", json={"stage": "entrevista"})
     assert r.json()["stage"] == "Entrevista"
     sent = [m for _, m in env.emails.sent]
-    assert sent[-1].subject == "Sua candidatura para Dev Python: etapa Entrevista" and "etapa 2 de 3" in sent[-1].content
+    assert sent[-1].subject == "Sua candidatura para Dev Python: etapa Entrevista" and "Etapa 2 de 3" in sent[-1].content
     assert ana.get("/api/notifications").json()["items"][0]["title"] == "Sua candidatura avançou"
     count = len(env.emails.sent)
     assert admin.patch(f"/api/resumes/{rid}/stage", json={"stage": "Entrevista"}).status_code == 200
@@ -256,6 +269,7 @@ def test_etapas_so_para_aprovados_e_avisa_o_candidato(env, ana, admin, vacancy):
     assert r.status_code == 409 and "Entrevista" in r.json()["message"]
 
 
+@pytest.mark.llm
 def test_falha_no_email_da_etapa_nao_desfaz_a_mudanca(env, ana, admin, vacancy):
     rid = apply(ana, vacancy["id"]).json()["id"]
     run_analysis(env, rid)

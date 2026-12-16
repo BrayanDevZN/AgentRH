@@ -2,9 +2,9 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from rhhub.domain import exceptions as ex
-from rhhub.infra.google.client import GoogleProfile, LoginFailure
+import exceptions as ex
 from tests.functional.conftest import Env
+from utils.google import GoogleProfile
 
 
 class FakeGoogle:
@@ -21,17 +21,12 @@ class FakeGoogle:
             raise self.error
         return self.profile
 
+    async def close(self):
+        return None
+
 
 def make(tmp_path, google):
-    from rhhub import container as cm
-    from rhhub.application.web.app import create_app
-    from tests.support import RecordingPublisher, make_settings, memory_redis
-    settings = make_settings(tmp_path, frontend_origin="http://localhost:9000")
-    c = cm.build(settings, redis=memory_redis(), analysis_publisher=RecordingPublisher(),
-                 email_publisher=RecordingPublisher(), google=google)
-    e = Env.__new__(Env)
-    e.container, e.app, e.clients = c, create_app(settings, c), []
-    return e
+    return Env(tmp_path, google, frontend_origin="http://localhost:9000")
 
 
 def start(client, mode=None):
@@ -101,7 +96,7 @@ def test_perfil_recusado(tmp_path, profile, reason):
 
 
 def test_state_invalido_erro_do_google_e_falha_de_rede(tmp_path):
-    e = make(tmp_path, FakeGoogle(error=LoginFailure("invalid_grant")))
+    e = make(tmp_path, FakeGoogle(error=ex.GoogleLoginFailure("invalid_grant")))
     with e.client() as c:
         loc = lambda r: r.headers["location"].split("reason=")[1]  # noqa: E731
         assert loc(c.get("/login/oauth2/code/google", params={"code": "c", "state": "x"}, follow_redirects=False)) \
@@ -118,19 +113,11 @@ def test_state_invalido_erro_do_google_e_falha_de_rede(tmp_path):
         _, state = start(c)
         assert loc(c.get("/login/oauth2/code/google", params={"code": "c", "state": state},
                          follow_redirects=False)) == "server_error%3ARuntimeError"
-    assert ex
 
 
 def test_primeiro_admin_pelo_google_e_depois_fecha(tmp_path):
-    from rhhub import container as cm
-    from rhhub.application.web.app import create_app
-    from tests.support import RecordingPublisher, make_settings, memory_redis
-    settings = make_settings(tmp_path, frontend_origin="http://localhost:9000", admin_email="", admin_password="")
     google = FakeGoogle(GoogleProfile("sub-a", "dono@gmail.com", True, "Dono"))
-    c = cm.build(settings, redis=memory_redis(), analysis_publisher=RecordingPublisher(),
-                 email_publisher=RecordingPublisher(), google=google)
-    e = Env.__new__(Env)
-    e.container, e.app, e.clients = c, create_app(settings, c), []
+    e = Env(tmp_path, google, frontend_origin="http://localhost:9000", admin_email="", admin_password="")
     with e.client() as first:
         _, state = start(first, "setup")
         assert state.startswith("setup.")

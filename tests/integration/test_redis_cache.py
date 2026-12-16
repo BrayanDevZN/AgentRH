@@ -1,76 +1,75 @@
 import asyncio
+import json
 import uuid
 from datetime import timedelta
 
 import pytest
 
-from rhhub.domain import exceptions as ex
-from rhhub.domain.auth import CodePurpose
-from rhhub.domain.models import Notification, Resume, ResumeStatus, Vacancy
-from rhhub.infra.cache import query_cache as qc
-from rhhub.infra.cache.cached import (CachedNotificationRepository, CachedResumeRepository, CachedUserRepository,
-                                      CachedVacancyRepository)
-from rhhub.infra.redis.adapters import RateLimiter, RefreshTokenStore, VerificationCodeStore
-from tests.support import memory_redis, user
+import exceptions as ex
+from auth import CodePurpose
+from repository.aside.notification import NotificationAside
+from repository.aside.resume import ResumeAside
+from repository.aside.user import UserAside
+from repository.aside.vacancy import VacancyAside
+from repository.database.models import Notification, Resume, ResumeStatus, Vacancy
+from tests.support import memory_cache, user
 
 
 async def test_incrementa_com_ttl_so_na_primeira_vez():
-    redis = memory_redis()
-    assert await redis.increment_with_ttl("c", timedelta(seconds=30)) == 1
-    assert await redis.increment_with_ttl("c", timedelta(seconds=30)) == 2
-    assert 0 < (await redis.ttl("c")).total_seconds() <= 30
-    assert await redis.set_if_absent("k", "1", timedelta(seconds=5)) and not await redis.set_if_absent("k", "2",
-                                                                                                       timedelta(5))
+    cache = memory_cache()
+    assert await cache.increment_with_ttl("c", timedelta(seconds=30)) == 1
+    assert await cache.increment_with_ttl("c", timedelta(seconds=30)) == 2
+    assert 0 < (await cache.ttl("c")).total_seconds() <= 30
+    assert await cache.set_if_absent("k", "1", timedelta(seconds=5))
+    assert not await cache.set_if_absent("k", "2", timedelta(seconds=5))
 
 
 async def test_codigo_de_verificacao():
-    store = VerificationCodeStore(memory_redis())
-    code = await store.issue(CodePurpose.SIGNUP, "a@gmail.com")
+    cache = memory_cache()
+    code = await cache.issue_code(CodePurpose.SIGNUP, "a@gmail.com")
     with pytest.raises(ex.TooManyRequests, match="um minuto"):
-        await store.issue(CodePurpose.SIGNUP, "a@gmail.com")  # intervalo entre reenvios
+        await cache.issue_code(CodePurpose.SIGNUP, "a@gmail.com")  # intervalo entre reenvios
     with pytest.raises(ex.Unauthorized):
-        await store.verify(CodePurpose.SIGNUP, "a@gmail.com", "000000" if code != "000000" else "111111")
-    await store.verify(CodePurpose.SIGNUP, "a@gmail.com", code)
+        await cache.verify_code(CodePurpose.SIGNUP, "a@gmail.com", "000000" if code != "000000" else "111111")
+    await cache.verify_code(CodePurpose.SIGNUP, "a@gmail.com", code)
     with pytest.raises(ex.Unauthorized):  # o código só vale uma vez
-        await store.verify(CodePurpose.SIGNUP, "a@gmail.com", code)
+        await cache.verify_code(CodePurpose.SIGNUP, "a@gmail.com", code)
 
 
 async def test_codigo_bloqueia_apos_5_tentativas():
-    store = VerificationCodeStore(memory_redis())
-    code = await store.issue(CodePurpose.TWO_FACTOR, "a@gmail.com")
+    cache = memory_cache()
+    code = await cache.issue_code(CodePurpose.TWO_FACTOR, "a@gmail.com")
     wrong = "000000" if code != "000000" else "111111"
     for _ in range(4):
         with pytest.raises(ex.Unauthorized):
-            await store.verify(CodePurpose.TWO_FACTOR, "a@gmail.com", wrong)
+            await cache.verify_code(CodePurpose.TWO_FACTOR, "a@gmail.com", wrong)
     with pytest.raises(ex.TooManyRequests):
-        await store.verify(CodePurpose.TWO_FACTOR, "a@gmail.com", wrong)
+        await cache.verify_code(CodePurpose.TWO_FACTOR, "a@gmail.com", wrong)
     with pytest.raises(ex.Unauthorized):  # o código foi apagado: nem o certo vale mais
-        await store.verify(CodePurpose.TWO_FACTOR, "a@gmail.com", code)
+        await cache.verify_code(CodePurpose.TWO_FACTOR, "a@gmail.com", code)
 
 
 async def test_refresh_token_e_rate_limit():
-    redis, who = memory_redis(), uuid.uuid4()
-    refresh = RefreshTokenStore(redis)
-    await refresh.save(who, "t1")
-    assert await refresh.is_current(who, "t1") and not await refresh.is_current(who, "t0")
-    await refresh.revoke(who)
-    assert not await refresh.is_current(who, "t1")
-    limiter = RateLimiter(redis)
-    await limiter.check("ip:1", 2)
-    await limiter.check("ip:1", 2)
+    cache, who = memory_cache(), uuid.uuid4()
+    await cache.save_refresh_token(who, "t1")
+    assert await cache.is_current_refresh_token(who, "t1") and not await cache.is_current_refresh_token(who, "t0")
+    await cache.revoke_refresh_token(who)
+    assert not await cache.is_current_refresh_token(who, "t1")
+    await cache.check_rate_limit("ip:1", 2)
+    await cache.check_rate_limit("ip:1", 2)
     with pytest.raises(ex.TooManyRequests):
-        await limiter.check("ip:1", 2)
-    await limiter.check("ip:2", 2)
+        await cache.check_rate_limit("ip:1", 2)
+    await cache.check_rate_limit("ip:2", 2)
 
 
-class CountingRepo:
-    """Origem falsa: conta quantas vezes o banco foi consultado."""
+class CountingOps:
+    """Operações falsas: contam quantas vezes o banco foi consultado."""
 
     def __init__(self, **kw):
         self.calls = 0
         self.__dict__.update(kw)
 
-    async def find_identity_by_public_id(self, public_id):
+    async def find_by_public_id(self, public_id):
         self.calls += 1
         return self.user
 
@@ -104,32 +103,33 @@ class CountingRepo:
 
 
 async def test_cache_identidade_sem_credenciais_e_invalidacao():
-    redis = memory_redis()
-    u = user().without_credentials()
-    db = CountingRepo(user=u)
-    repo = CachedUserRepository(db, qc.QueryCache(redis))
+    cache = memory_cache()
+    u = user(password="hash-secreto")
+    db = CountingOps(user=u)
+    repo = UserAside(cache, db)
     assert (await repo.find_identity_by_public_id(u.public_id)).email == u.email
-    assert (await repo.find_identity_by_public_id(u.public_id)).email == u.email
+    cached = await repo.find_identity_by_public_id(u.public_id)
+    assert cached.email == u.email and cached.password is None
     assert db.calls == 1  # a segunda veio do cache
-    raw = await redis.get(qc.user_identity_key(u.public_id))
-    assert '"password_hash": null' in raw and '"google_sub": null' in raw
+    raw = json.loads(await cache.get(repo._identity_key(u.public_id)))
+    assert "password" not in raw and "google_sub" not in raw
     await repo.save(u)
     await repo.find_identity_by_public_id(u.public_id)
     assert db.calls == 2  # salvar apagou a entrada
 
 
 async def test_cache_de_vagas_e_contador_de_candidatos():
-    redis, cache = memory_redis(), None
-    cache = qc.QueryCache(redis)
-    v = Vacancy(1, "Dev", "d", None, None, None, None)
-    vdb = CountingRepo(items=[v])
-    vacancies = CachedVacancyRepository(vdb, cache)
+    cache = memory_cache()
+    v = Vacancy(id=1, name="Dev", description="d")
+    vdb = CountingOps(items=[v])
+    vacancies = VacancyAside(cache, vdb)
     assert len(await vacancies.find_all()) == 1 and len(await vacancies.find_all()) == 1 and vdb.calls == 1
     assert (await vacancies.find_by_id(1)).name == "Dev"
-    assert (await vacancies.find_by_id(1)).stages == v.stages
+    assert (await vacancies.find_by_id(1)).stages == v.stages and vdb.calls == 2
     # criar candidatura invalida o cache das vagas (muda o contador)
-    resumes = CachedResumeRepository(CountingRepo(), cache)
-    await resumes.create(Resume(None, 1, 1, "f", "c", ResumeStatus.PENDING, None), b"x")
+    resumes = ResumeAside(cache, CountingOps())
+    await resumes.create(Resume(id=1, user_id=1, vacancy_id=1, file=b"x", file_name="f", content_type="c",
+                                status=ResumeStatus.PENDING))
     await vacancies.find_all()
     assert vdb.calls == 3
     # vaga inexistente não é guardada
@@ -138,11 +138,12 @@ async def test_cache_de_vagas_e_contador_de_candidatos():
 
 
 async def test_cache_de_avisos():
-    cache = qc.QueryCache(memory_redis())
-    n = Notification(1, 5, "t", "m", None, False)
-    db = CountingRepo(items=[n], unread=1)
-    repo = CachedNotificationRepository(db, cache)
-    await repo.find_by_user(5, 30), await repo.find_by_user(5, 30), await repo.count_unread(5), await repo.count_unread(5)
+    n = Notification(id=1, user_id=5, title="t", message="m", is_read=False)
+    db = CountingOps(items=[n], unread=1)
+    repo = NotificationAside(memory_cache(), db)
+    for _ in range(2):
+        await repo.find_by_user(5, 30)
+        await repo.count_unread(5)
     assert db.calls == 2
     await repo.mark_read(1, 5)
     await repo.find_by_user(5, 30)
@@ -151,18 +152,25 @@ async def test_cache_de_avisos():
 
 async def test_falha_do_redis_nunca_derruba_a_leitura():
     class Broken:
-        async def get(self, key):
+        async def get(self, *args, **kwargs):
             raise ConnectionError("redis caiu")
 
-        set = delete = delete_by_prefix = get
+        set = delete = get
 
-    u = user().without_credentials()
-    db = CountingRepo(user=u)
-    repo = CachedUserRepository(db, qc.QueryCache(Broken()))
+        def scan_iter(self, **kwargs):
+            raise ConnectionError("redis caiu")
+
+    cache = memory_cache()
+    cache.client = Broken()
+    u = user()
+    db = CountingOps(user=u)
+    repo = UserAside(cache, db)
     assert (await repo.find_identity_by_public_id(u.public_id)).email == u.email
     assert (await repo.find_identity_by_public_id(u.public_id)).email == u.email
     assert db.calls == 2  # cache pausado: vai direto ao banco
     await repo.save(u)  # invalidar também não explode
+    with pytest.raises(ex.ServiceUnavailable):
+        await cache.get("chave")  # fora do cache-aside, a falha do Redis aparece
 
 
 async def test_cache_lento_conta_como_falha():
@@ -170,9 +178,7 @@ async def test_cache_lento_conta_como_falha():
         async def get(self, key):
             await asyncio.sleep(1)
 
-    cache = qc.QueryCache(Slow())
-
-    async def loader():
-        return 5
-
-    assert await cache.one("k", qc.LONG, int, loader) == 5
+    cache = memory_cache()
+    cache.client = Slow()
+    assert await cache.cache_get("k") is None
+    assert cache._cache_paused()

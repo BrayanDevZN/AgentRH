@@ -1,18 +1,19 @@
-"""Peças de teste: Redis em memória, publicadores que só guardam o que recebem e um container pronto."""
+"""Peças de teste: Redis em memória, publicadores que só guardam o que recebem, Qdrant falso e um container pronto."""
 
 import uuid
 
 import fakeredis
 
-from rhhub import container as container_mod
-from rhhub.domain.auth import AccessPolicy
-from rhhub.domain.models import AuthProvider, Gender, Role, User
-from rhhub.infra.config.settings import Settings
-from rhhub.infra.redis.store import RedisStore
+from app.container import Container
+from auth import AccessPolicy
+from config.settings import Settings
+from repository.aside import AsideManager
+from repository.cache import CacheManager
+from repository.database.models import AuthProvider, Gender, Role, User
 
 
 class RecordingPublisher:
-    """Faz o papel do Kafka: guarda o que seria publicado (e pode falhar sob demanda)."""
+    """Faz o papel de um publicador do Kafka: guarda o que seria publicado (e pode falhar sob demanda)."""
 
     def __init__(self):
         self.sent = []
@@ -24,8 +25,34 @@ class RecordingPublisher:
         self.sent.append(args)
 
 
-def memory_redis() -> RedisStore:
-    return RedisStore(fakeredis.FakeAsyncRedis(decode_responses=True))
+class FakeProducer:
+    """Faz o papel do ProducerManager."""
+
+    def __init__(self):
+        self.analysis_publisher = RecordingPublisher()
+        self.email_publisher = RecordingPublisher()
+        self.vacancy_vector_publisher = RecordingPublisher()
+        self.resume_vector_publisher = RecordingPublisher()
+
+    async def close(self):
+        return None
+
+
+class FakeVectorManager:
+    """Faz o papel do VectorManager, sem modelos nem Qdrant."""
+
+    def __init__(self):
+        self.vacancy_vector_store = FakeVectorStore()
+        self.resume_vector_store = FakeResumeStore()
+
+    async def close(self):
+        return None
+
+
+def memory_cache() -> CacheManager:
+    cache = CacheManager()  # o cliente real não conecta sozinho: é trocado antes do primeiro uso
+    cache.client = fakeredis.FakeAsyncRedis(decode_responses=True)
+    return cache
 
 
 def make_settings(tmp_path, **changes) -> Settings:
@@ -35,21 +62,29 @@ def make_settings(tmp_path, **changes) -> Settings:
     return Settings(**base)
 
 
-def make_container(tmp_path, **changes):
-    settings = make_settings(tmp_path, **changes)
-    analysis, emails = RecordingPublisher(), RecordingPublisher()
-    container = container_mod.build(settings, redis=memory_redis(), analysis_publisher=analysis,
-                                    email_publisher=emails, vector_publisher=RecordingPublisher(),
-                                    vector_store=FakeVectorStore(),
-                                    resume_vector_publisher=RecordingPublisher(),
-                                    resume_vector_store=FakeResumeStore())
-    return container, analysis, emails
+def make_container(tmp_path, google=None, **changes) -> Container:
+    """O container de verdade (banco SQLite e serviços), com Redis, Kafka e Qdrant falsos."""
+    c = Container(make_settings(tmp_path, **changes))
+    c.cache = memory_cache()
+    c.aside = AsideManager(c.cache, c.database.operations)
+    c.vector = FakeVectorManager()
+    c.producer = FakeProducer()
+    if google is not None:
+        c.google = google
+
+    async def no_topics():
+        return []
+
+    c.topic_ensurer.ensure = no_topics
+    c._build_services()  # os serviços guardam as peças: remonta com as falsas
+    return c
 
 
 def user(id_=1, email="a@gmail.com", role=Role.USER, **kw) -> User:
-    return User(id_, kw.get("public_id", uuid.uuid4()), kw.get("name", "Ana"), email, kw.get("cpf", "12345678901"),
-                kw.get("age", 20), kw.get("gender", Gender.FEMALE), kw.get("password_hash", "hash"), False, role,
-                kw.get("provider", AuthProvider.LOCAL), None)
+    return User(id=id_, public_id=kw.get("public_id", uuid.uuid4()), name=kw.get("name", "Ana"), email=email,
+                cpf=kw.get("cpf", "12345678901"), age=kw.get("age", 20), gender=kw.get("gender", Gender.FEMALE),
+                password=kw.get("password", "hash"), two_factor=False, role=role,
+                provider=kw.get("provider", AuthProvider.LOCAL))
 
 
 def policy(root="root@gmail.com") -> AccessPolicy:

@@ -248,6 +248,7 @@ def test_remover_membro_e_sair_da_empresa(env, dona):
 
 
 # ---------------------------------------------------------------- candidaturas da empresa
+@pytest.mark.llm
 def test_funcionario_com_permissao_analisa_as_candidaturas_da_empresa(env, dona):
     c = make_company(dona)
     cid = c["id"]

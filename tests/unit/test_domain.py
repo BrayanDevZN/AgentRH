@@ -3,11 +3,13 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from rhhub.domain import exceptions as ex
-from rhhub.domain import rules, stages
-from rhhub.domain.analysis import AnalysisResult
-from rhhub.domain.auth import JwtService, TokenType, six_digits
-from rhhub.domain.models import ProfilePhoto, ResumeStatus, Role, Vacancy
+import exceptions as ex
+from auth import JwtService, TokenType, six_digits
+from repository.database.models import ResumeStatus, Role, Vacancy
+from service import rules, stages
+from service import permissions as perms
+from service.analysis import AnalysisResult
+from service.photo import validate_photo
 from tests.support import policy, user
 
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc)
@@ -114,7 +116,7 @@ class TestJwt:
             JwtService("outro" * 10).verify(token, TokenType.ACCESS, NOW)
 
     def test_segredo_curto(self):
-        with pytest.raises(ValueError):
+        with pytest.raises(ex.ConfigurationError):
             JwtService("curto")
 
     def test_codigo_de_seis_digitos(self):
@@ -150,17 +152,18 @@ class TestAccessPolicy:
 
 class TestModels:
     def test_foto_confere_o_conteudo(self):
-        assert ProfilePhoto.of(b"\xff\xd8\xff\xe0abc").content_type == "image/jpeg"
-        assert ProfilePhoto.of(b"\x89PNG\r\n\x1a\nxx").content_type == "image/png"
-        assert ProfilePhoto.of(b"RIFF\x00\x00\x00\x00WEBPxx").content_type == "image/webp"
-        for bad in (b"", b"GIF89a....", b"<svg/>", b"\xff\xd8\xff" + b"x" * (2 * 1024 * 1024)):
+        for content, content_type in ((b"\xff\xd8\xff\xe0abc", "image/jpeg"), (b"\x89PNG\r\n\x1a\nxx", "image/png"),
+                                      (b"RIFF\x00\x00\x00\x00WEBPxx", "image/webp")):
+            assert validate_photo(content) == (content, content_type)
+        for bad in (None, b"", b"GIF89a....", b"<svg/>", b"\xff\xd8\xff" + b"x" * (2 * 1024 * 1024)):
             with pytest.raises(ex.Invalid):
-                ProfilePhoto.of(bad)
+                validate_photo(bad)
 
     def test_vaga_expirada(self):
-        v = Vacancy(1, "n", "d", None, None, None, None, expires_at=NOW)
+        v = Vacancy(name="n", description="d", expires_at=NOW)
         assert v.is_expired(NOW) and not v.is_expired(NOW - timedelta(seconds=1))
-        assert Vacancy(1, "n", "d", None, None, None, None).stages == stages.DEFAULT_STAGES
+        assert not Vacancy(name="n", description="d").is_expired(NOW)
+        assert stages.parse(Vacancy(name="n", description="d").stages) == stages.DEFAULT_STAGES
 
 
 class TestCompanyRules:
@@ -185,10 +188,10 @@ class TestCompanyRules:
         assert rules.location("  São Paulo / SP ") == "São Paulo / SP"
 
     def test_permissoes(self):
-        from rhhub.domain.models import CompanyPermission as P
-        assert P.parse_all(["vacancies", " RESUMES "]) == {P.VACANCIES, P.RESUMES}
-        assert P.parse_all(None) == frozenset()
+        P = perms.CompanyPermission
+        assert perms.parse_all(["vacancies", " RESUMES "]) == {P.VACANCIES, P.RESUMES}
+        assert perms.parse_all(None) == frozenset()
         for bad in (["admin"], "vacancies", 5):
             with pytest.raises(ex.Invalid):
-                P.parse_all(bad)
-        assert P.split(P.join({P.MEMBERS, P.COMPANY})) == {P.MEMBERS, P.COMPANY}
+                perms.parse_all(bad)
+        assert perms.split(perms.join({P.MEMBERS, P.COMPANY})) == {P.MEMBERS, P.COMPANY}

@@ -26,3 +26,8 @@ yagmail>=0.15
 bcrypt>=4.1
 pypdf>=4.0
 python-docx>=1.1
+
+# testes
+pytest>=8
+pytest-asyncio>=0.24
+fakeredis[lua]>=2.20  # o extra lua roda o script do contador com prazo

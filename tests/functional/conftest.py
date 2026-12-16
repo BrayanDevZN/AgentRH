@@ -1,13 +1,15 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from rhhub.application.web.app import create_app
+from app.main import create_app
 from tests.support import make_container
 
 
 class Env:
-    def __init__(self, tmp_path, **changes):
-        self.container, self.analysis, self.emails = make_container(tmp_path, **changes)
+    def __init__(self, tmp_path, google=None, **changes):
+        self.container = make_container(tmp_path, google, **changes)
+        self.analysis = self.container.producer.analysis_publisher
+        self.emails = self.container.producer.email_publisher
         self.app = create_app(self.container.settings, self.container)
         self.clients = []
 

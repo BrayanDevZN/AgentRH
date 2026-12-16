@@ -32,6 +32,5 @@ No front: `cd src/frontend && npm run lint && npm run build`.
 ## Commits e pull requests
 
 - Mensagens no padrão `tipo: o que mudou` (`feat`, `fix`, `docs`, `refactor`, `test`, `chore`), com `(escopo)` quando ajudar: `fix(auth): ...`.
-- Se mexer em `Dockerfile`, altere também `Dockerfile.front` (o CI exige que sejam idênticos).
 - Se a API ou uma regra mudar, atualize a `DOCUMENTACAO.md`.
 - Nunca commite segredos: use o `.env` (fora do git) e o `.env.compose.example` como modelo.

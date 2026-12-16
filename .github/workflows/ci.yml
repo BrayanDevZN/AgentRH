@@ -25,10 +25,10 @@ jobs:
         with:
           python-version: "3.14"
           cache: pip
-          cache-dependency-path: src/backend/requirements-dev.txt
-      - run: pip install -r src/backend/requirements-dev.txt
-      - name: unit, integration e functional (SQLite, Redis em memória, HTTP simulado)
-        run: python -m pytest tests -q
+          cache-dependency-path: src/backend/requirements.txt
+      - run: pip install -r src/backend/requirements.txt
+      - name: unit, integration e functional, sem os de IA (SQLite, Redis em memória, HTTP simulado)
+        run: python -m pytest tests -q -m "not llm"
 
   frontend:
     name: Front end (lint e build)
@@ -39,9 +39,6 @@ jobs:
         working-directory: src/frontend
     steps:
       - uses: actions/checkout@v4
-      - name: Dockerfile e Dockerfile.front precisam ser idênticos
-        working-directory: .
-        run: cmp Dockerfile Dockerfile.front
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -61,7 +58,7 @@ jobs:
         include:
           - { file: Dockerfile.Api, tag: rhhub-api }
           - { file: Dockerfile.Consumer, tag: rhhub-consumer }
-          - { file: Dockerfile, tag: rhhub-front }
+          - { file: Dockerfile.front, tag: rhhub-front }
           - { file: Dockerfile.kafka, tag: rhhub-kafka }
     steps:
       - uses: actions/checkout@v4

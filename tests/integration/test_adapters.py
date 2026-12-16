@@ -6,12 +6,12 @@ import httpx
 import pytest
 from docx import Document
 
-from rhhub.domain import exceptions as ex
-from rhhub.domain.models import DocumentType
-from rhhub.infra.document.extractor import PdfDocxTextExtractor
-from rhhub.infra.google.client import GoogleOAuthClient, LoginFailure
-from rhhub.infra.llm import providers
-from rhhub.infra.llm.providers import AiException, LangChainProvider
+import exceptions as ex
+from agent import Agent, DisabledAgent, FixedAgent, build_agent, load_prompt
+from agent.response import NO_KEY
+from config.settings import Ai, Google, Settings
+from utils.document import DocumentType, PdfDocxTextExtractor
+from utils.google import DisabledGoogle, GoogleOAuthClient, build_google
 
 extractor = PdfDocxTextExtractor()
 
@@ -76,40 +76,61 @@ class FakeChat:
         return AIMessage(content=self.reply)
 
 
+@pytest.mark.llm
 async def test_llm_envia_prompt_de_sistema_e_entrada_e_le_a_resposta():
     chat = FakeChat("resposta")
-    assert await LangChainProvider("groq", "m", None, None, 5, chat=chat).complete("sistema", "usuario") == "resposta"
+    assert await Agent("groq", "m", None, None, 5, chat=chat).complete("sistema", "usuario") == "resposta"
     assert [(type(m).__name__, m.content) for m in chat.seen] == [("SystemMessage", "sistema"),
                                                                   ("HumanMessage", "usuario")]
 
 
+@pytest.mark.llm
+async def test_llm_junta_os_prompts_dos_arquivos():
+    chat = FakeChat("resposta")
+    await Agent("x", "m", None, None, 5, chat=chat).respond("entrada", prompts=["resume_analysis"])
+    assert chat.seen[0].content == load_prompt("resume_analysis")
+
+
+@pytest.mark.llm
 async def test_llm_blocos_de_conteudo_viram_texto():
     chat = FakeChat([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}])
-    assert await LangChainProvider("x", "m", None, None, 5, chat=chat).complete("s", "u") == "ab"
+    assert await Agent("x", "m", None, None, 5, chat=chat).complete("s", "u") == "ab"
 
 
+@pytest.mark.llm
 @pytest.mark.parametrize("chat", [FakeChat("  "), FakeChat(error=RuntimeError("HTTP 500"))])
-async def test_llm_erros_e_resposta_vazia_viram_ai_exception(chat):
-    with pytest.raises(AiException):
-        await LangChainProvider("x", "m", None, None, 5, chat=chat).complete("s", "u")
+async def test_llm_erros_e_resposta_vazia_viram_ai_error(chat):
+    with pytest.raises(ex.AiError):
+        await Agent("x", "m", None, None, 5, chat=chat).complete("s", "u")
 
 
+@pytest.mark.llm
 def test_cliente_langchain_aceita_base_url_e_chave_opcional():
-    local = LangChainProvider("llm", "llama3", "http://localhost:11434/v1", None, 5)  # sem chave: servidor local
+    local = Agent("llm", "llama3", "http://localhost:11434/v1", None, 5)  # sem chave: servidor local
     assert str(local.chat.openai_api_base) == "http://localhost:11434/v1" and local.chat.model_name == "llama3"
-    assert local.chat.openai_api_key.get_secret_value() == providers.NO_KEY
-    keyed = LangChainProvider("llm", "m", "https://x.test/v1", "segredo", 5)
+    assert local.chat.openai_api_key.get_secret_value() == NO_KEY
+    keyed = Agent("llm", "m", "https://x.test/v1", "segredo", 5)
     assert keyed.chat.openai_api_key.get_secret_value() == "segredo"
 
 
-def test_escolha_do_provedor(tmp_path):
-    from rhhub.infra.config.settings import Ai, Settings
-    pick = lambda ai, env="production": providers.build_provider(Settings(environment=env, ai=ai))  # noqa: E731
-    assert isinstance(pick(Ai(base_url="http://x/v1"), "test"), providers.FixedAiProvider)
-    assert isinstance(pick(Ai()), providers.MissingKeyProvider)
+@pytest.mark.llm
+async def test_escolha_do_provedor():
+    pick = lambda ai, env="production": build_agent(Settings(environment=env, ai=ai))  # noqa: E731
+    assert isinstance(pick(Ai(base_url="http://x/v1"), "test"), FixedAgent)
+    assert isinstance(pick(Ai()), DisabledAgent)
+    with pytest.raises(ex.ServiceUnavailable):
+        await pick(Ai()).complete("s", "u")
     assert pick(Ai(base_url="http://localhost:11434/v1", model="llama3", openai_key="k")).model_name == "llama3"
     assert pick(Ai(openai_key="k")).name == "openai" and pick(Ai(groq_key="k")).name == "groq"
     assert pick(Ai(openai_key="k", groq_key="g")).name == "openai"  # OpenAI tem prioridade sobre o Groq
+
+
+async def test_google_desligado_ou_incompleto():
+    assert isinstance(build_google(Settings()), DisabledGoogle)
+    with pytest.raises(ex.NotFound):
+        await DisabledGoogle().fetch_profile("abc")
+    with pytest.raises(ex.ConfigurationError):
+        build_google(Settings(google=Google(enabled=True)))
 
 
 def google(handler):
@@ -139,10 +160,10 @@ async def test_google_troca_o_code_pelo_perfil():
 
 async def test_google_recusa_vira_codigo_curto():
     client = google(lambda r: httpx.Response(400, json={"error": "invalid_grant"}))
-    with pytest.raises(LoginFailure) as e:
+    with pytest.raises(ex.GoogleLoginFailure) as e:
         await client.fetch_profile("abc")
     assert e.value.reason == "invalid_grant"
-    with pytest.raises(LoginFailure) as e:
+    with pytest.raises(ex.GoogleLoginFailure) as e:
         await google(lambda r: httpx.Response(502, text="<html>")).fetch_profile("abc")
     assert e.value.reason == "google_http_502"
     with pytest.raises(ex.Unauthorized):

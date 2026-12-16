@@ -10,7 +10,7 @@ def recommend(client, content=CV, apply_all=False, name="cv.pdf"):
 
 
 def index(env, vacancy):
-    env.container.vector_store.points[vacancy["id"]] = (vacancy["name"], vacancy["description"])
+    env.container.vector.vacancy_vector_store.points[vacancy["id"]] = (vacancy["name"], vacancy["description"])
 
 
 def make_vacancy(admin, company, name, description):
@@ -50,7 +50,7 @@ def test_enviar_para_todas_cria_as_candidaturas(env, admin, ana, company):
 def test_vaga_encerrada_e_vaga_apagada_do_banco_nao_aparecem(env, admin, ana, company):
     ok = make_vacancy(admin, company, "Dev Python", "FastAPI Postgres Python")
     index(env, ok)
-    env.container.vector_store.points[999] = ("Fantasma", "Python Postgres")  # sobrou no Qdrant
+    env.container.vector.vacancy_vector_store.points[999] = ("Fantasma", "Python Postgres")  # sobrou no Qdrant
     assert [v["id"] for v in recommend(ana).json()["vacancies"]] == [ok["id"]]
 
 

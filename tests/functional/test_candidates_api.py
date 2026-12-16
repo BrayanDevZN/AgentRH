@@ -15,37 +15,37 @@ def save(client, title="Python", content=CV):
 
 def index(env, saved_id, action="upsert"):
     """O consumer faria isso ao ler o aviso do Kafka."""
-    asyncio.run(env.container.resume_index_service.execute(action, saved_id))
+    asyncio.run(env.container.resume_indexing_service.execute(action, saved_id))
 
 
 def test_salvar_e_apagar_avisam_o_kafka_em_segundo_plano(env, ana):
     rid = save(ana)
     ana.delete(f"/api/saved-resumes/{rid}")
     asyncio.run(asyncio.sleep(0))
-    sent = [args for args in env.container.resume_vector_publisher.sent]
+    sent = [args for args in env.container.producer.resume_vector_publisher.sent]
     assert sent == [("upsert", rid), ("delete", rid)]
 
 
 def test_indexar_e_remover_do_qdrant(env, ana):
     rid = save(ana)
     index(env, rid)
-    assert asyncio.run(env.container.resume_vector_store.ids()) == {rid}
+    assert asyncio.run(env.container.vector.resume_vector_store.ids()) == {rid}
     ana.delete(f"/api/saved-resumes/{rid}")
     index(env, rid, "delete")
-    assert asyncio.run(env.container.resume_vector_store.ids()) == set()
+    assert asyncio.run(env.container.vector.resume_vector_store.ids()) == set()
 
 
 def test_curriculo_sem_texto_fica_fora_da_busca(env, ana):
     rid = save(ana, content=PDF)
     index(env, rid)
-    assert asyncio.run(env.container.resume_vector_store.ids()) == set()
+    assert asyncio.run(env.container.vector.resume_vector_store.ids()) == set()
 
 
 def test_reconcile_acerta_o_qdrant(env, ana):
     rid = save(ana)
-    assert asyncio.run(env.container.resume_index_service.reconcile()) == (1, 0)
+    assert asyncio.run(env.container.resume_indexing_service.reconcile()) == (1, 0)
     ana.delete(f"/api/saved-resumes/{rid}")
-    assert asyncio.run(env.container.resume_index_service.reconcile()) == (0, 1)
+    assert asyncio.run(env.container.resume_indexing_service.reconcile()) == (0, 1)
 
 
 def test_buscar_candidatos_para_a_vaga(env, admin, ana, vacancy):
