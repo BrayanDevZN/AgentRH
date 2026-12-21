@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { BellIcon, CheckCheckIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
@@ -6,61 +6,20 @@ import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Separator } from "@/components/ui/separator"
-import { api } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
-import type { AppNotification, Inbox } from "@/lib/types"
+import type { useInbox } from "@/lib/inbox"
+import type { AppNotification } from "@/lib/types"
 import { cn } from "cn"
 
-const POLL_MS = 30_000
-
 /** O sino da barra: mostra quantos avisos não foram lidos, abre a lista e leva ao assunto de cada aviso. */
-export function NotificationBell() {
+export function NotificationBell({ inbox, failed, load, markRead, readAll }: ReturnType<typeof useInbox>) {
   const navigate = useNavigate()
-  const [inbox, setInbox] = useState<Inbox>({ items: [], unread: 0 })
   const [open, setOpen] = useState(false)
-  const [failed, setFailed] = useState(false)
 
-  const load = useCallback(async () => {
-    try {
-      setInbox(await api.notifications.inbox())
-      setFailed(false)
-    } catch {
-      setFailed(true) // sem rede ou sessão acabando: tenta de novo no próximo ciclo, sem barulho
-    }
-  }, [])
-
-  // Busca ao entrar, de tempos em tempos e quando a aba volta ao foco.
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void load()
-    const timer = setInterval(load, POLL_MS)
-    const onFocus = () => void load()
-    window.addEventListener("focus", onFocus)
-    return () => {
-      clearInterval(timer)
-      window.removeEventListener("focus", onFocus)
-    }
-  }, [load])
-
-  async function openItem(item: AppNotification) {
+  function openItem(item: AppNotification) {
     setOpen(false)
-    if (!item.read) {
-      setInbox((current) => ({
-        items: current.items.map((n) => (n.id === item.id ? { ...n, read: true } : n)),
-        unread: Math.max(0, current.unread - 1),
-      }))
-      api.notifications.markRead(item.id).catch(() => void load())
-    }
+    if (!item.read) markRead([item.id])
     if (item.link) navigate(item.link)
-  }
-
-  async function readAll() {
-    setInbox((current) => ({ items: current.items.map((n) => ({ ...n, read: true })), unread: 0 }))
-    try {
-      await api.notifications.markAllRead()
-    } catch {
-      void load()
-    }
   }
 
   const label = inbox.unread > 0 ? `Notificações (${inbox.unread} não lidas)` : "Notificações"

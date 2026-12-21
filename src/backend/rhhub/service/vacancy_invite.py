@@ -78,7 +78,8 @@ class VacancyInviteService:
         if invite.saved_resume_id is None:
             raise ex.Unprocessable("O currículo desse convite foi excluído. Candidate-se pela própria vaga.")
         try:
-            await self.resume_service.submit(actor, invite.vacancy_id, None, None, invite.saved_resume_id)
+            await self.resume_service.submit(actor, invite.vacancy_id, None, None, invite.saved_resume_id,
+                                             invited=True)
         except ex.Conflict:  # já tinha se candidatado: o convite só é dado como aceito
             log.info("Convite %s aceito, mas o usuário já era candidato da vaga", id_)
         return await self.invites.set_status(id_, InviteStatus.ACCEPTED)

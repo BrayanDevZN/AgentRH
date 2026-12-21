@@ -19,11 +19,12 @@ import {
 import { Separator } from "@/components/ui/separator"
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader,
-  SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail, SidebarTrigger,
+  SidebarInset, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail, SidebarTrigger,
   useSidebar,
 } from "@/components/ui/sidebar"
 import { api } from "@/lib/api"
 import { useAuth, useCurrentUser } from "@/lib/auth"
+import { useInbox } from "@/lib/inbox"
 import { initials } from "@/lib/format"
 import { usePointerFx } from "@/lib/pointer-fx"
 import { useTheme, type Theme } from "@/lib/theme"
@@ -61,7 +62,7 @@ function isActive(pathname: string, to: string) {
   return pathname === to || (to !== "/" && pathname.startsWith(`${to}/`))
 }
 
-function NavGroup({ label, items }: { label: string; items: NavItem[] }) {
+function NavGroup({ label, items, counts }: { label: string; items: NavItem[]; counts: Record<string, number> }) {
   const { pathname } = useLocation()
   const { setOpenMobile } = useSidebar()
   return (
@@ -79,6 +80,11 @@ function NavGroup({ label, items }: { label: string; items: NavItem[] }) {
                 <Icon />
                 <span>{name}</span>
               </SidebarMenuButton>
+              {counts[to] > 0 && (
+                <SidebarMenuBadge className="bg-primary text-primary-foreground" aria-label={`${counts[to]} novos`}>
+                  {counts[to] > 9 ? "9+" : counts[to]}
+                </SidebarMenuBadge>
+              )}
             </SidebarMenuItem>
           ))}
         </SidebarMenu>
@@ -184,6 +190,16 @@ export function AppLayout() {
   const { pathname } = useLocation()
   const navigate = useNavigate()
   usePointerFx()
+  const notifications = useInbox()
+  const { inbox, markRead } = notifications
+  // Novos por seção: os avisos não lidos que apontam para ela. Abrir a seção os marca como lidos.
+  const counts: Record<string, number> = {}
+  for (const n of inbox.items) {
+    if (!n.read && n.link) counts[n.link] = (counts[n.link] ?? 0) + 1
+  }
+  useEffect(() => {
+    markRead(inbox.items.filter((n) => !n.read && n.link === pathname).map((n) => n.id))
+  }, [pathname, inbox.items, markRead])
   // Quem tem a permissão de candidaturas em alguma empresa também recebe e analisa currículos.
   const [reviewer, setReviewer] = useState(false)
   useEffect(() => {
@@ -228,9 +244,9 @@ export function AppLayout() {
           </SidebarMenu>
         </SidebarHeader>
         <SidebarContent>
-          <NavGroup label="Espaço de trabalho" items={workspace} />
-          {user.role === "admin" && <NavGroup label="Administração" items={[...ADMIN_NAV, REVIEW_NAV]} />}
-          {user.role !== "admin" && reviewer && <NavGroup label="Minhas empresas" items={[REVIEW_NAV]} />}
+          <NavGroup label="Espaço de trabalho" items={workspace} counts={counts} />
+          {user.role === "admin" && <NavGroup label="Administração" items={[...ADMIN_NAV, REVIEW_NAV]} counts={counts} />}
+          {user.role !== "admin" && reviewer && <NavGroup label="Minhas empresas" items={[REVIEW_NAV]} counts={counts} />}
         </SidebarContent>
         <SidebarFooter>
           <UserMenu onLogout={handleLogout} />
@@ -250,7 +266,7 @@ export function AppLayout() {
               <span className="sr-only sm:hidden">Buscar oportunidades</span>
             </Button>
             <ThemeToggle />
-            <NotificationBell />
+            <NotificationBell {...notifications} />
           </div>
         </header>
         <main key={pathname} id="conteudo" className="page-enter mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 p-4 sm:p-6 lg:p-8">

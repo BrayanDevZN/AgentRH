@@ -16,7 +16,18 @@ import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
 import { api, errorMessage } from "@/lib/api"
 
-export function ForgotPasswordDialog({ defaultEmail }: { defaultEmail: string }) {
+export function ForgotPasswordDialog({
+  defaultEmail,
+  lockEmail = false,
+  label = "Esqueci a senha",
+  onDone,
+}: {
+  defaultEmail: string
+  /** Na conta já aberta o código só pode ir para o e-mail dela. */
+  lockEmail?: boolean
+  label?: string
+  onDone?: () => void | Promise<void>
+}) {
   const [open, setOpen] = useState(false)
   const [step, setStep] = useState<"email" | "reset">("email")
   const [email, setEmail] = useState(defaultEmail)
@@ -36,6 +47,7 @@ export function ForgotPasswordDialog({ defaultEmail }: { defaultEmail: string })
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault()
+    event.stopPropagation() // em Segurança o diálogo está dentro de outro formulário (o portal não isola)
     setBusy(true)
     try {
       if (step === "email") {
@@ -46,6 +58,7 @@ export function ForgotPasswordDialog({ defaultEmail }: { defaultEmail: string })
         await api.auth.resetPassword(email, code, password)
         toast.add({ title: "Senha alterada", description: "Entre com a nova senha.", type: "success" })
         setOpen(false)
+        await onDone?.()
       }
     } catch (error) {
       toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
@@ -57,7 +70,7 @@ export function ForgotPasswordDialog({ defaultEmail }: { defaultEmail: string })
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger render={<Button type="button" variant="link" size="sm" className="h-auto p-0" />}>
-        Esqueci a senha
+        {label}
       </DialogTrigger>
       <DialogContent>
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
@@ -73,7 +86,7 @@ export function ForgotPasswordDialog({ defaultEmail }: { defaultEmail: string })
             {step === "email" ? (
               <Field>
                 <FieldLabel htmlFor="reset-email">E-mail</FieldLabel>
-                <Input id="reset-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+                <Input id="reset-email" type="email" value={email} disabled={lockEmail} onChange={(e) => setEmail(e.target.value)} />
               </Field>
             ) : (
               <>

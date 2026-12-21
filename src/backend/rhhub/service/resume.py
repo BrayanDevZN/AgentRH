@@ -14,6 +14,7 @@ from repository.database.models import Resume, ResumeStatus, User
 from . import permissions as perms
 from .company import CompanyAccess
 from .permissions import CompanyPermission
+from . import stages as stages_mod
 from .stages import SCREENING
 
 log = _log.getChild("service.resume")
@@ -38,9 +39,12 @@ class ResumeService:
         self._background: set[asyncio.Task] = set()
 
     async def submit(self, actor: User, vacancy_id: int | None, file_name: str | None, content: bytes | None,
-                     saved_resume_id: int | None = None) -> Resume:
+                     saved_resume_id: int | None = None, invited: bool = False) -> Resume:
         """Valida o arquivo pelo conteúdo (PDF ou DOCX, até 5 MB), grava como pending e pede a análise em segundo
-        plano (sem esperar o Kafka). Em vez do arquivo, pode vir o id de um currículo salvo do próprio candidato."""
+        plano (sem esperar o Kafka). Em vez do arquivo, pode vir o id de um currículo salvo do próprio candidato.
+
+        invited (convite aceito): a empresa já escolheu a pessoa, então não há triagem pela IA nem e-mail dela; a
+        candidatura já nasce aprovada na etapa seguinte."""
         if vacancy_id is None:
             raise ex.Invalid("Escolha a vaga.")
         if saved_resume_id is not None and not content:
@@ -65,12 +69,22 @@ class ResumeService:
             raise ex.Unprocessable("Essa vaga já foi encerrada.")
         if await self.resumes.exists_by_user_id_and_vacancy_id(actor.id, vacancy_id):
             raise ex.Conflict("Você já se candidatou a essa vaga.")
+        status, stage, reason = ResumeStatus.PENDING, SCREENING, None
+        if invited:
+            stages = stages_mod.parse(vacancy.stages)
+            status, reason = ResumeStatus.APROVED, "Aprovado por convite da empresa."
+            stage = stages[1] if len(stages) > 1 else SCREENING
         saved = await self.resumes.create(Resume(
             user_id=actor.id, vacancy_id=vacancy_id, file=content, file_name=name, content_type=type_.content_type,
-            status=ResumeStatus.PENDING, stage=SCREENING))
-        log.info("Candidatura %s criada: %s na vaga %s", saved.id, actor.email, vacancy_id)
-        self._enqueue_in_background(saved.id)
-        await self._notify_reviewers(vacancy, f"{actor.name} se candidatou à vaga {vacancy.name}.")
+            status=status, stage=stage, reason=reason))
+        log.info("Candidatura %s criada: %s na vaga %s%s", saved.id, actor.email, vacancy_id,
+                 " (por convite, sem triagem)" if invited else "")
+        if invited:
+            message = f"{actor.name} aceitou o convite para a vaga {vacancy.name}."
+        else:
+            self._enqueue_in_background(saved.id)
+            message = f"{actor.name} se candidatou à vaga {vacancy.name}."
+        await self._notify_reviewers(vacancy, message)
         return saved
 
     async def _notify_reviewers(self, vacancy, message: str) -> None:

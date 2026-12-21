@@ -1,5 +1,6 @@
 import { useRef, useState, type FormEvent } from "react"
 import { useNavigate } from "react-router-dom"
+import { ForgotPasswordDialog } from "@/components/ForgotPasswordDialog"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import {
   AlertDialog,
@@ -156,6 +157,13 @@ function Security() {
     }
   }
 
+  // A redefinição encerra a sessão: apaga os cookies e volta para o login.
+  async function leaveAfterReset() {
+    await api.auth.logout().catch(() => {})
+    setUser(null)
+    navigate("/login")
+  }
+
   async function handlePassword(event: FormEvent) {
     event.preventDefault()
     setBusy(true)
@@ -209,7 +217,15 @@ function Security() {
             <CardContent>
               <FieldGroup>
                 <Field>
-                  <FieldLabel htmlFor="current-password">Senha atual</FieldLabel>
+                  <div className="flex items-center justify-between">
+                    <FieldLabel htmlFor="current-password">Senha atual</FieldLabel>
+                    <ForgotPasswordDialog
+                      defaultEmail={user.email}
+                      lockEmail
+                      label="Esqueceu a senha?"
+                      onDone={leaveAfterReset}
+                    />
+                  </div>
                   <Input
                     id="current-password"
                     type="password"

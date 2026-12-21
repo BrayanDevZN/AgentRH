@@ -132,7 +132,8 @@ def test_convite_aceitar_vira_candidatura(env, admin, ana, vacancy):
     done = ana.post(f"/api/vacancy-invitations/{invite_id}/accept")
     assert done.status_code == 200 and done.json()["status"] == "accepted"
     (resume,) = ana.get("/api/resumes/me").json()
-    assert resume["vacancy_id"] == vacancy["id"] and resume["status"] == "pending"
+    assert resume["vacancy_id"] == vacancy["id"] and resume["status"] == "aproved"  # convite pula a triagem
+    assert resume["stage"] == "Entrevista"
     assert ana.post(f"/api/vacancy-invitations/{invite_id}/decline").status_code == 422
 
 
