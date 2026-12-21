@@ -9,6 +9,7 @@ import json
 
 import exceptions as ex
 from logs import log as _log
+from repository.database.models import SearchType
 from utils.sender import EmailMessage
 
 log = _log.getChild("consumers.messages")
@@ -68,3 +69,18 @@ def parse_vacancy_vector(payload: str) -> tuple[str, int]:
 def parse_resume_vector(payload: str) -> tuple[str, int]:
     """{"action": "upsert"|"delete", "savedResumeId": 1} -> (action, id)"""
     return _parse_vector(payload, "savedResumeId", "Mensagem de currículo")
+
+
+def parse_search(payload: str) -> tuple[int, SearchType, int, list[dict]]:
+    """{"userId": 1, "type": "vacancy"|"resume", "sourceId": 2, "items": [{"vacancy_id"|"saved_resume_id", "score"}]}"""
+    what = "Mensagem de busca"
+    data = _load(payload, what)
+    if not isinstance(data, dict) or data.get("userId") is None or data.get("sourceId") is None or not isinstance(data.get("items"), list):
+        raise ex.Invalid(f"{what} inválida")
+    try:
+        type_ = SearchType(data.get("type"))
+        key = "vacancy_id" if type_ == SearchType.VACANCY else "saved_resume_id"
+        items = [{key: int(item[key]), "score": float(item["score"])} for item in data["items"]]
+    except (KeyError, TypeError, ValueError) as e:
+        raise ex.Invalid(f"{what} com tipo ou item inválido") from e
+    return _int(data["userId"], what), type_, _int(data["sourceId"], what), items

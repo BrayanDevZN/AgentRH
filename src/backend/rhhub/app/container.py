@@ -15,6 +15,8 @@ from repository.aside import AsideManager
 from repository.cache import CacheManager
 from repository.database.manage import DatabaseManager
 from repository.vector import VectorManager
+from service.execution import ExecutionGuard
+from service.search_history import SaveSearchService, SearchHistory
 from service import (AdminService, AnalyzeResumeService, AuthService, CandidateSearchService, CompanyAccess,
                      CompanyService, DeliverEmailService, HtmlEmailComposer, Indexing, NotificationService,
                      ProfilePhotoService, RecommendationService, ResumeIndexingService, ResumeService,
@@ -63,6 +65,8 @@ class Container:
         vacancy_indexing = Indexing(self.producer.vacancy_vector_publisher, "Vaga")
         resume_indexing = Indexing(self.producer.resume_vector_publisher, "Currículo salvo")
 
+        self.execution = ExecutionGuard(a.execution_aside, a.exec_vacancy_aside, a.exec_resume_aside,
+                                        a.exec_company_aside)
         self.notification_service = NotificationService(a.notification_aside, a.user_aside)
         notifier = self.notification_service
         self.access = CompanyAccess(a.company_member_aside)
@@ -88,18 +92,21 @@ class Container:
         self.vacancy_invite_service = VacancyInviteService(
             a.vacancy_invitation_aside, a.saved_resume_aside, a.vacancy_aside, a.resume_aside, self.resume_service,
             self.access, notifier, a.company_aside, clock)
+        history = SearchHistory(self.producer.search_publisher, a.search_aside, a.search_vacancy_aside,
+                                a.search_resume_aside)
         self.recommendation_service = RecommendationService(
             self.vector.vacancy_vector_store, self.extractor, a.vacancy_aside, a.resume_aside, self.resume_service,
-            clock, a.saved_resume_aside, self.agent, self.cache)
+            clock, a.saved_resume_aside, self.agent, self.cache, history, self.execution)
         self.candidate_search = CandidateSearchService(
             self.vector.resume_vector_store, a.saved_resume_aside, a.user_aside, a.vacancy_aside, a.resume_aside,
             a.vacancy_invitation_aside, self.access, self.extractor, self.agent,
-            self.cache)
+            self.cache, history)
         # ---- usados pelo consumer ----
         self.analyze = AnalyzeResumeService(
             a.resume_aside, a.vacancy_aside, a.user_aside, self.extractor, self.agent,
-            self.producer.email_publisher, notifier, self.composer, self.brand)
+            self.producer.email_publisher, notifier, self.composer, self.brand, guard=self.execution)
         self.deliver_email = DeliverEmailService(self.sender)
+        self.save_search = SaveSearchService(a.search_aside, a.search_vacancy_aside, a.search_resume_aside)
         self.vacancy_vector_service = VacancyVectorService(a.vacancy_aside, self.vector.vacancy_vector_store)
         self.resume_indexing_service = ResumeIndexingService(a.saved_resume_aside, self.extractor,
                                                              self.vector.resume_vector_store)

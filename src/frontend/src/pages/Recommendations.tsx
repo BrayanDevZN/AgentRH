@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Link } from "react-router-dom"
 import { CalendarIcon, CheckCircle2Icon, EyeIcon, FileTextIcon, SparklesIcon, TriangleAlertIcon, UploadIcon } from "lucide-react"
 import { PageHeader } from "@/components/PageHeader"
+import { SearchHistoryList } from "@/components/SearchHistoryList"
+import { SearchProgress } from "@/components/SearchProgress"
 import { SavedResumeForm } from "@/components/SavedResumeForm"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -15,7 +17,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
 import { api, errorMessage } from "@/lib/api"
 import { formatDate } from "@/lib/format"
-import type { Recommendations, Recommended, SavedResume } from "@/lib/types"
+import type { Recommendations, Recommended, SavedResume, SavedSearch } from "@/lib/types"
 
 /** Faixa da similaridade: o cosseno do vetor raramente passa de 70%, então 60% já é uma ótima combinação. */
 function band(percent: number) {
@@ -73,6 +75,39 @@ export default function RecommendationsPage() {
   const [viewing, setViewing] = useState<Recommended | null>(null)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const search = useRef<AbortController | null>(null)
+  const [history, setHistory] = useState<SavedSearch[]>([])
+  const [listing, setListing] = useState(true) // começa no histórico; sem nenhuma busca, vai direto para o formulário
+
+  function loadHistory() {
+    return api.recommendations
+      .searches()
+      .then((list) => {
+        setHistory(list)
+        if (list.length === 0) setListing(false)
+      })
+      .catch((error) => {
+        setListing(false)
+        toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
+      })
+  }
+
+  useEffect(() => {
+    void loadHistory()
+  }, [])
+
+  const viewResume = (id: number) => window.open(`/api/saved-resumes/${id}/file?inline=true`, "_blank", "noopener")
+
+  async function openSearch(item: SavedSearch) {
+    reset()
+    setListing(false)
+    setCreating(false)
+    setSelected(item.source_id)
+    try {
+      setResult({ sent: 0, failed: 0, vacancies: await api.recommendations.saved(item.id) })
+    } catch (error) {
+      toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
+    }
+  }
 
   // Sair da página cancela a busca: a API para de chamar a IA.
   useEffect(() => () => search.current?.abort(), [])
@@ -89,8 +124,12 @@ export default function RecommendationsPage() {
       .catch((error) => toast.add({ title: "Erro", description: errorMessage(error), type: "error" }))
   }, [])
 
-  async function handleSubmit(event: FormEvent) {
+  function handleSubmit(event: FormEvent) {
     event.preventDefault()
+    void run(false)
+  }
+
+  async function run(refresh: boolean) {
     if (selected === null) return
     search.current?.abort()
     const controller = new AbortController()
@@ -102,8 +141,12 @@ export default function RecommendationsPage() {
       await api.recommendations.find(
         selected,
         applyToAll,
+        refresh,
         (update) => {
           if (controller.signal.aborted) return
+          if (update.type === "existing") {
+            toast.add({ title: "Você já fez essa busca", description: "A busca existente vai ser atualizada." })
+          }
           if (update.type === "progress") setProgress({ done: update.done, total: update.total })
           if (update.type === "results") {
             setProgress({ done: update.done, total: update.total })
@@ -176,6 +219,48 @@ export default function RecommendationsPage() {
         description="Escolha um dos seus currículos salvos e veja as vagas que mais combinam com ele. Nada é enviado para as empresas sem a sua escolha."
       />
 
+      {listing && (
+        <SearchHistoryList
+          searches={history}
+          noun="vaga"
+          viewLabel="Ver currículo"
+          onOpen={openSearch}
+          onView={(s) => viewResume(s.source_id)}
+          onNew={() => {
+            reset()
+            setListing(false)
+          }}
+        />
+      )}
+
+      {!listing && (history.length > 0 || result) && (
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              reset()
+              setListing(true)
+              void loadHistory()
+            }}
+          >
+            Minhas buscas
+          </Button>
+          {result && selected !== null && (
+            <>
+              <Button variant="outline" size="sm" disabled={busy} onClick={() => run(true)}>
+                Atualizar busca
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => viewResume(selected)}>
+                <EyeIcon data-icon="inline-start" />
+                Ver currículo
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+
+      {!listing && (
       <Card>
         <CardContent>
           {saved === null ? (
@@ -252,15 +337,9 @@ export default function RecommendationsPage() {
           )}
         </CardContent>
       </Card>
-
-      {busy && (
-        <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
-          <Spinner />
-          {progress && progress.total > 0
-            ? `A IA está conferindo as vagas: ${progress.done} de ${progress.total}`
-            : "Procurando vagas parecidas..."}
-        </p>
       )}
+
+      {busy && <SearchProgress progress={progress} noun="vagas" />}
 
       {!busy && result && result.vacancies.length === 0 && (
         <Empty>

@@ -1,3 +1,4 @@
+import { Safe3D } from "@/components/Safe3D"
 import { lazy, Suspense, type ReactNode } from "react"
 import { CheckCircle2Icon, FileSearchIcon, MailCheckIcon } from "lucide-react"
 import { Brand } from "@/components/Brand"
@@ -22,9 +23,11 @@ export function AuthLayout({ children }: { children: ReactNode }) {
         <i />
         <div className="aurora-grid" />
       </div>
-      <Suspense fallback={null}>
-        <Scene3D className="pointer-events-none absolute inset-0 z-[-1] motion-reduce:hidden" />
-      </Suspense>
+      <Safe3D>
+        <Suspense fallback={null}>
+          <Scene3D className="pointer-events-none absolute inset-0 z-[-1] motion-reduce:hidden" />
+        </Suspense>
+      </Safe3D>
       <div className="pointer-events-none absolute inset-0 z-[-1] bg-gradient-to-r from-background/80 via-transparent to-background/40" />
 
       <div className="absolute top-4 right-4 z-10">

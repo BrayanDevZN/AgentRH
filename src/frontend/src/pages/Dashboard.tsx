@@ -1,3 +1,4 @@
+import { Safe3D } from "@/components/Safe3D"
 import { Link } from "react-router-dom"
 import {
   ArrowRightIcon, BriefcaseBusinessIcon, CheckCircle2Icon, ChevronRightIcon, Clock3Icon, FileTextIcon,
@@ -88,9 +89,11 @@ export default function Dashboard() {
       />
 
       <Card className="glow-border min-h-64 border-0 bg-card/60">
-        <Suspense fallback={null}>
-          <Scene3D compact className="pointer-events-none absolute inset-y-0 right-0 hidden w-1/2 motion-reduce:hidden sm:block" />
-        </Suspense>
+        <Safe3D>
+          <Suspense fallback={null}>
+            <Scene3D compact className="pointer-events-none absolute inset-y-0 right-0 hidden w-1/2 motion-reduce:hidden sm:block" />
+          </Suspense>
+        </Safe3D>
         <CardContent className="relative z-10 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex max-w-xl flex-col gap-3">
             <Badge variant="secondary" className="w-fit">

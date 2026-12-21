@@ -12,10 +12,11 @@ from dataclasses import dataclass
 
 import exceptions as ex
 from logs import log as _log
-from repository.database.models import User, Vacancy
+from repository.database.models import ExecutionType, SearchType, User, Vacancy
 
 from .analyze import MAX_RESUME_CHARS
-from .match import CACHE_TTL, Evaluated, Progress, ask_match, evaluate_in_batches
+from .execution import RESUME
+from .match import CACHE_TTL, Evaluated, Existing, Progress, ask_match, evaluate_in_batches
 
 log = _log.getChild("service.recommendation")
 
@@ -63,6 +64,7 @@ class Search:
     candidates: list[tuple[Vacancy, float]]  # na ordem do reranking; vindo do cache, já são as aprovadas
     resume_text: str = ""
     cached: bool = False
+    existing_id: int | None = None  # busca já salva para esse currículo
 
 
 @dataclass(frozen=True)
@@ -96,12 +98,13 @@ def match_input(resume_text: str, vacancy: Vacancy) -> str:
 
 class RecommendationService:
     def __init__(self, vacancy_vector_store, extractor, vacancy_aside, resume_aside, resume_service, clock,
-                 saved_resume_aside, agent, cache):
+                 saved_resume_aside, agent, cache, history, guard):
         self.store, self.extractor, self.vacancies = vacancy_vector_store, extractor, vacancy_aside
         self.resumes, self.resume_service, self.clock = resume_aside, resume_service, clock
         self.saved, self.agent, self.cache = saved_resume_aside, agent, cache
+        self.history, self.guard = history, guard
 
-    async def prepare(self, actor: User, saved_resume_id: int | None) -> Search:
+    async def prepare(self, actor: User, saved_resume_id: int | None, refresh: bool = False) -> Search:
         """Tudo o que pode falhar com um status HTTP, antes de o stream começar: confere o dono do currículo, olha o
         cache e, sem ele, lê o arquivo e faz a busca por similaridade com reranking."""
         if saved_resume_id is None:
@@ -110,10 +113,12 @@ class RecommendationService:
         if found is None or found.user_id != actor.id:
             raise ex.NotFound("Currículo salvo não encontrado.")
 
-        cached = await self.cache.cache_list_get(cache_key(actor.id, saved_resume_id))
+        existing = await self.history.find(actor.id, SearchType.VACANCY, saved_resume_id)
+        existing_id = existing.id if existing else None
+        cached = None if refresh else await self.cache.cache_list_get(cache_key(actor.id, saved_resume_id))
         if cached is not None:
             log.info("Recomendação para %s: %d vaga(s) do cache", actor.email, len(cached))
-            return Search(saved_resume_id, await self._from_cache(cached), cached=True)
+            return Search(saved_resume_id, await self._from_cache(cached), cached=True, existing_id=existing_id)
 
         text = await self._read(saved_resume_id)
         # Busca com folga: as encerradas saem depois e ainda sobram vagas para o filtro.
@@ -124,7 +129,7 @@ class RecommendationService:
         candidates = [(by_id[h["vacancy_id"]], h["score"]) for h in hits
                       if h["vacancy_id"] in by_id and not by_id[h["vacancy_id"]].is_expired(now)][:RESULTS]
         log.info("Recomendação para %s: %d vaga(s) para a IA avaliar", actor.email, len(candidates))
-        return Search(saved_resume_id, candidates, text[:MAX_RESUME_CHARS])
+        return Search(saved_resume_id, candidates, text[:MAX_RESUME_CHARS], existing_id=existing_id)
 
     async def stream(self, actor: User, search: Search,
                      apply_all: bool = False) -> AsyncIterator[Progress | Batch | Finished]:
@@ -134,6 +139,8 @@ class RecommendationService:
         applied = {r.vacancy_id for r in await self.resumes.find_by_user_id(actor.id)}
         approved: list[Recommendation] = []
         unevaluated = 0
+        if search.existing_id is not None:
+            yield Existing(search.existing_id)
         yield Progress(0, total)
 
         async for event in self._evaluated(search):
@@ -157,8 +164,29 @@ class RecommendationService:
         if not search.cached and not unevaluated:
             await self.cache.cache_list_set(cache_key(actor.id, search.saved_resume_id),
                                             [{"id": r.vacancy.id, "score": r.score} for r in approved], CACHE_TTL)
+        if not unevaluated:  # com erro da IA, a busca salva fica como estava
+            await self.history.publish(actor.id, SearchType.VACANCY, search.saved_resume_id,
+                                       [{"vacancy_id": r.vacancy.id, "score": r.score} for r in approved])
         yield Finished(sum(r.status == "sent" for r in approved), sum(r.status == "failed" for r in approved),
                        unevaluated, search.cached)
+
+    async def saved_searches(self, actor: User) -> list[tuple]:
+        """(busca, currículo usado, quantas vagas), da mais recente para a mais antiga."""
+        found = []
+        for search in await self.history.list(actor.id, SearchType.VACANCY):
+            resume = await self.saved.find_by_id(search.saved_resume_id)
+            if resume is not None:
+                found.append((search, resume, len(await self.history.items(search))))
+        return found
+
+    async def saved_search(self, actor: User, search_id: int) -> list[Recommendation]:
+        """As vagas guardadas numa busca, sem as apagadas ou encerradas."""
+        search = await self.history.get(actor.id, SearchType.VACANCY, search_id)
+        rows = await self.history.items(search)
+        applied = {r.vacancy_id for r in await self.resumes.find_by_user_id(actor.id)}
+        found = await self._from_cache([{"id": r.vacancy_id, "score": r.score} for r in rows])
+        return sorted((Recommendation(v, score, "already" if v.id in applied else "open") for v, score in found),
+                      key=lambda r: r.score, reverse=True)
 
     async def _evaluated(self, search: Search) -> AsyncIterator[Progress | Evaluated]:
         total = len(search.candidates)
@@ -197,7 +225,9 @@ class RecommendationService:
 
     async def _apply(self, actor: User, vacancy: Vacancy, score: float, saved_resume_id: int) -> Recommendation:
         try:
-            await self.resume_service.submit(actor, vacancy.id, None, None, saved_resume_id)
+            async with self.guard.track(RESUME, ExecutionType.INSERT) as run:
+                created = await self.resume_service.submit(actor, vacancy.id, None, None, saved_resume_id)
+                await run.target(created.id)
             return Recommendation(vacancy, score, "sent")
         except ex.Conflict:
             return Recommendation(vacancy, score, "already")

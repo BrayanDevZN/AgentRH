@@ -87,6 +87,7 @@ def company_view(view) -> dict:
     if view.permissions is not None:
         out["my_permissions"] = sorted(p.value for p in view.permissions)
         out["is_owner"] = view.owner
+        out["is_member"] = view.member
     return _clean(out)
 
 

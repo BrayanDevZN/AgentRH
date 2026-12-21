@@ -1,3 +1,4 @@
+import { Safe3D } from "@/components/Safe3D"
 import { lazy, Suspense, useEffect, useState } from "react"
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom"
 import {
@@ -191,6 +192,11 @@ export function AppLayout() {
       .then((mine) => setReviewer(mine.some((c) => c.my_permissions?.includes("resumes"))))
       .catch(() => setReviewer(false))
   }, [pathname])
+  // "Buscar candidatos" fica logo abaixo de "Vagas para você", para o admin e para quem pode ver candidaturas.
+  const workspace =
+    user.role === "admin" || reviewer
+      ? NAV.flatMap((item) => (item.to === "/recomendacoes" ? [item, SEARCH_NAV] : [item]))
+      : NAV
 
   async function handleLogout() {
     await logout()
@@ -203,9 +209,11 @@ export function AppLayout() {
         <i />
         <div className="aurora-grid" />
       </div>
-      <Suspense fallback={null}>
-        <Ambient3D />
-      </Suspense>
+      <Safe3D>
+        <Suspense fallback={null}>
+          <Ambient3D />
+        </Suspense>
+      </Safe3D>
       <a href="#conteudo" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-background focus:px-3 focus:py-2">
         Pular para o conteúdo
       </a>
@@ -220,9 +228,9 @@ export function AppLayout() {
           </SidebarMenu>
         </SidebarHeader>
         <SidebarContent>
-          <NavGroup label="Espaço de trabalho" items={NAV} />
-          {user.role === "admin" && <NavGroup label="Administração" items={[...ADMIN_NAV, REVIEW_NAV, SEARCH_NAV]} />}
-          {user.role !== "admin" && reviewer && <NavGroup label="Minhas empresas" items={[REVIEW_NAV, SEARCH_NAV]} />}
+          <NavGroup label="Espaço de trabalho" items={workspace} />
+          {user.role === "admin" && <NavGroup label="Administração" items={[...ADMIN_NAV, REVIEW_NAV]} />}
+          {user.role !== "admin" && reviewer && <NavGroup label="Minhas empresas" items={[REVIEW_NAV]} />}
         </SidebarContent>
         <SidebarFooter>
           <UserMenu onLogout={handleLogout} />

@@ -68,6 +68,7 @@ class CompanyView:
     info: CompanyInfo
     permissions: frozenset | None  # None: a pessoa não é da empresa
     owner: bool = False
+    member: bool = False  # faz parte da equipe (o admin de fora tem permissões, mas não é membro)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -131,7 +132,7 @@ class CompanyService:
         member = await self.access.membership(actor, company.id)
         granted = await self.access.permissions(actor, company.id)
         return CompanyView(await self.describe(company), granted if (member or actor.is_admin) else None,
-                           bool(member and member.owner))
+                           bool(member and member.owner), member is not None)
 
     async def mine(self, actor: User) -> list[CompanyView]:
         result = []
@@ -139,7 +140,7 @@ class CompanyService:
             company = await self.companies.find_by_id(m.company_id)
             if company is not None:
                 result.append(CompanyView(await self.describe(company),
-                                          ALL_PERMISSIONS if m.owner else perms.split(m.permissions), m.owner))
+                                          ALL_PERMISSIONS if m.owner else perms.split(m.permissions), m.owner, True))
         return result
 
     async def update(self, actor: User, id_: int, name=None, cnpj=None, niche=None, description=None, website=None,
@@ -203,8 +204,7 @@ class CompanyService:
     # ---- membros ----
     async def list_members(self, actor: User, id_: int) -> list[MemberView]:
         await self.get(id_)
-        if not actor.is_admin and await self.access.membership(actor, id_) is None:
-            raise ex.Forbidden("Só os membros veem a equipe da empresa.")
+        await self._require_member(actor, id_)
         return [MemberView(m, u, ALL_PERMISSIONS if m.owner else perms.split(m.permissions))
                 for m, u in await self.members.find_by_company_with_users(id_)]
 
@@ -298,7 +298,14 @@ class CompanyService:
                 return m
         raise ex.NotFound("Essa pessoa não é membro da empresa.")
 
+    async def _require_member(self, actor: User, company_id: int) -> None:
+        """A equipe é só da dona e de quem foi contratado: nem o admin do sistema vê se não fizer parte."""
+        if await self.access.membership(actor, company_id) is None:
+            log.warning("%s tentou acessar a equipe da empresa %s sem fazer parte", actor.email, company_id)
+            raise ex.Forbidden("Só os membros veem a equipe da empresa.")
+
     async def _require_manage_members(self, actor: User, company_id: int) -> None:
+        await self._require_member(actor, company_id)
         await self.access.require(actor, company_id, P.MEMBERS, "Você não pode gerenciar a equipe dessa empresa.")
 
     async def _require_can_grant(self, actor: User, company_id: int, wanted) -> None:

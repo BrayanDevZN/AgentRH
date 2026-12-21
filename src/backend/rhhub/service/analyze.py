@@ -10,13 +10,15 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 
 import exceptions as ex
 from logs import log as _log
-from repository.database.models import ResumeStatus, User, Vacancy
+from repository.database.models import ExecutionType, ResumeStatus, User, Vacancy
 from utils.sender import EmailMessage
 
 from .analysis import AnalysisResult
+from .execution import RESUME
 
 log = _log.getChild("service.analyze")
 
@@ -36,10 +38,10 @@ def build_input(vacancy: Vacancy, user: User, resume_text: str) -> str:
 
 class AnalyzeResumeService:
     def __init__(self, resume_aside, vacancy_aside, user_aside, extractor, agent, email_publisher, notifier,
-                 composer=None, brand=None, prompts: tuple[str, ...] = PROMPTS):
+                 composer=None, brand=None, prompts: tuple[str, ...] = PROMPTS, guard=None):
         self.resumes, self.vacancies, self.users, self.extractor = resume_aside, vacancy_aside, user_aside, extractor
         self.agent, self.emails, self.notifier, self.prompts = agent, email_publisher, notifier, prompts
-        self.composer, self.brand = composer, brand
+        self.composer, self.brand, self.guard = composer, brand, guard
 
     async def execute(self, resume_id: int) -> None:
         resume = await self.resumes.find_by_id(resume_id)
@@ -78,15 +80,21 @@ class AnalyzeResumeService:
                             "a real subject and a fully written HTML email. Do not copy placeholders.")
         raise error
 
+    async def _update_result(self, resume_id: int, status: ResumeStatus, reason: str | None) -> None:
+        # só a gravação é marcada: a chamada à IA pode demorar e não deve prender quem lê
+        tracking = nullcontext() if self.guard is None else self.guard.track(RESUME, ExecutionType.UPDATE, resume_id)
+        async with tracking:
+            await self.resumes.update_result(resume_id, status, reason)
+
     async def _save(self, resume, user: User, vacancy: Vacancy, result: AnalysisResult) -> None:
         log.info("Candidatura %s analisada: %s", resume.id, result.decision.value)
-        await self.resumes.update_result(resume.id, result.decision, result.reason())
+        await self._update_result(resume.id, result.decision, result.reason())
         try:
             await self.emails.publish(resume.id, await self._message(user, vacancy, result))
         except Exception:
             log.exception("Candidatura %s: e-mail não enfileirado, voltando para pending", resume.id)
             try:
-                await self.resumes.update_result(resume.id, ResumeStatus.PENDING, None)
+                await self._update_result(resume.id, ResumeStatus.PENDING, None)
             except Exception:  # noqa: BLE001
                 log.exception("Candidatura %s: não foi possível voltar para pending", resume.id)
             raise

@@ -13,17 +13,19 @@ class KafkaTopics:
     analysis_group = "rhhub-analysis"
     vector_group = "rhhub-vector"
     resume_vector_group = "rhhub-resume-vector"
+    search_group = "rhhub-search"
 
     def __init__(self, email: str = "email.send", analysis: str = "resume.analysis", partitions: int = 3,
-                 vector: str = "vacancy.vector", resume_vector: str = "resume.vector"):
+                 vector: str = "vacancy.vector", resume_vector: str = "resume.vector",
+                 search: str = "search.save"):
         self.email, self.analysis, self.partitions, self.vector = email, analysis, partitions, vector
-        self.resume_vector = resume_vector
+        self.resume_vector, self.search = resume_vector, search
 
     @staticmethod
     def from_settings(settings: KafkaSettings | Settings) -> "KafkaTopics":
         kafka = settings.kafka if isinstance(settings, Settings) else settings
         return KafkaTopics(kafka.email_topic, kafka.analysis_topic, kafka.partitions, kafka.vector_topic,
-                           kafka.resume_vector_topic)
+                           kafka.resume_vector_topic, kafka.search_topic)
 
     @staticmethod
     def dead_letter_of(topic: str) -> str:
@@ -32,7 +34,7 @@ class KafkaTopics:
     @property
     def main(self) -> list[str]:
         """Os tópicos de trabalho (sem as filas de mensagens mortas)."""
-        return [self.email, self.analysis, self.vector, self.resume_vector]
+        return [self.email, self.analysis, self.vector, self.resume_vector, self.search]
 
     @property
     def all(self) -> list[str]:

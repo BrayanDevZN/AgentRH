@@ -2,7 +2,7 @@
 
 from .kafka import KafkaProducer
 from .manage import ProducerManager
-from .publishers import EmailPublisher, ResumeAnalysisPublisher, ResumeVectorPublisher, VacancyVectorPublisher
+from .publishers import EmailPublisher, ResumeAnalysisPublisher, ResumeVectorPublisher, SearchPublisher, VacancyVectorPublisher
 
 __all__ = ["EmailPublisher", "KafkaProducer", "ProducerManager", "ResumeAnalysisPublisher", "ResumeVectorPublisher",
-           "VacancyVectorPublisher"]
+           "SearchPublisher", "VacancyVectorPublisher"]

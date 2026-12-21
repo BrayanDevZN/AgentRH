@@ -36,8 +36,10 @@ async def rename(id: str, body: RenameRequest, actor: Actor, c: Container):
 
 
 @router.get("/{id}/file")
-async def file(id: str, actor: Actor, c: Container):
-    return attachment(await c.saved_resume_service.file(actor, parse_id(id)))
+async def file(id: str, actor: Actor, c: Container, inline: bool = False):
+    """Com inline=true o navegador abre o arquivo em vez de baixar (PDF)."""
+    found = await c.saved_resume_service.file(actor, parse_id(id))
+    return attachment(found, "inline") if inline else attachment(found)
 
 
 @router.delete("/{id}", status_code=204)

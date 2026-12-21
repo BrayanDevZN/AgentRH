@@ -2,7 +2,7 @@
 // por isso os cookies HttpOnly de sessão funcionam). Os tokens nunca passam pelo JavaScript.
 
 import type {
-  Company, CompanyMember, CompanyPermission, Gender, Inbox, Invitation, RecommendationEvent, Resume, ResumeStatus, SavedResume, Candidate, CandidateDetail, CandidateEvent, VacancyInvite, Role, SignupData, User,
+  Company, CompanyMember, CompanyPermission, Gender, Inbox, Invitation, RecommendationEvent, Resume, ResumeStatus, SavedResume, SavedSearch, Recommended, Candidate, CandidateDetail, CandidateEvent, VacancyInvite, Role, SignupData, User,
   Vacancy,
 } from "@/lib/types"
 
@@ -472,19 +472,36 @@ export const api = {
   recommendations: {
     // POST /recommendations (multipart: savedResumeId e applyToAll). A resposta é um stream com um JSON por linha:
     // as vagas aprovadas pela IA chegam em lotes, e cada evento é entregue a onEvent.
-    async find(savedResumeId: number, applyToAll: boolean, onEvent: (event: RecommendationEvent) => void, signal?: AbortSignal): Promise<void> {
+    async find(savedResumeId: number, applyToAll: boolean, refresh: boolean, onEvent: (event: RecommendationEvent) => void, signal?: AbortSignal): Promise<void> {
       const form = new FormData()
       form.append("savedResumeId", String(savedResumeId))
       form.append("applyToAll", String(applyToAll))
+      form.append("refresh", String(refresh))
       const response = await request("/recommendations", { method: "POST", body: form, signal })
       await readStream(response, onEvent)
+    },
+
+    searches(): Promise<SavedSearch[]> {
+      return call<SavedSearch[]>("/recommendations/searches")
+    },
+
+    async saved(id: number): Promise<Recommended[]> {
+      return (await call<{ vacancies: Recommended[] }>(`/recommendations/searches/${id}`)).vacancies
     },
   },
 
   candidates: {
     // GET /candidates/search?vacancyId=: stream com os currículos salvos que a IA aprovou para a vaga, em lotes
-    async search(vacancyId: number, onEvent: (event: CandidateEvent) => void, signal?: AbortSignal): Promise<void> {
-      await readStream(await request(`/candidates/search?vacancyId=${vacancyId}`, { signal }), onEvent)
+    async search(vacancyId: number, refresh: boolean, onEvent: (event: CandidateEvent) => void, signal?: AbortSignal): Promise<void> {
+      await readStream(await request(`/candidates/search?vacancyId=${vacancyId}&refresh=${refresh}`, { signal }), onEvent)
+    },
+
+    searches(): Promise<SavedSearch[]> {
+      return call<SavedSearch[]>("/candidates/searches")
+    },
+
+    async saved(id: number): Promise<Candidate[]> {
+      return (await call<{ candidates: Candidate[] }>(`/candidates/searches/${id}`)).candidates
     },
 
     // GET /candidates/{id}: o texto do currículo

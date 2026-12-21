@@ -2,9 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { EyeIcon, MailPlusIcon, SearchIcon, UsersIcon } from "lucide-react"
 import { CandidateViewDialog } from "@/components/CandidateViewDialog"
 import { PageHeader } from "@/components/PageHeader"
+import { SearchHistoryList } from "@/components/SearchHistoryList"
+import { SearchProgress } from "@/components/SearchProgress"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -12,7 +15,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
 import { api, errorMessage } from "@/lib/api"
 import { useCurrentUser } from "@/lib/auth"
-import { INVITE_LABEL, type Candidate, type Company } from "@/lib/types"
+import { INVITE_LABEL, type Candidate, type Company, type SavedSearch } from "@/lib/types"
 import { useQuery } from "@/lib/use-query"
 
 export default function SearchCandidates() {
@@ -26,6 +29,38 @@ export default function SearchCandidates() {
   const [viewing, setViewing] = useState<number | null>(null)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const running = useRef<AbortController | null>(null)
+  const [history, setHistory] = useState<SavedSearch[]>([])
+  const [listing, setListing] = useState(true) // começa no histórico; sem nenhuma busca, vai direto para o formulário
+  const [viewingVacancy, setViewingVacancy] = useState<number | null>(null)
+
+  function loadHistory() {
+    return api.candidates
+      .searches()
+      .then((list) => {
+        setHistory(list)
+        if (list.length === 0) setListing(false)
+      })
+      .catch((error) => {
+        setListing(false)
+        toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
+      })
+  }
+
+  useEffect(() => {
+    void loadHistory()
+  }, [])
+
+  async function openSearch(item: SavedSearch) {
+    reset()
+    setListing(false)
+    setCompanyId(item.company_id ?? null)
+    setVacancyId(item.source_id)
+    try {
+      setResults(await api.candidates.saved(item.id))
+    } catch (error) {
+      toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
+    }
+  }
 
   // Sair da página cancela a busca: a API para de chamar a IA.
   useEffect(() => () => running.current?.abort(), [])
@@ -46,7 +81,7 @@ export default function SearchCandidates() {
     [data, companyId],
   )
 
-  async function search() {
+  async function search(refresh: boolean) {
     if (vacancyId === null) return
     running.current?.abort()
     const controller = new AbortController()
@@ -57,8 +92,12 @@ export default function SearchCandidates() {
     try {
       await api.candidates.search(
         vacancyId,
+        refresh,
         (update) => {
           if (controller.signal.aborted) return
+          if (update.type === "existing") {
+            toast.add({ title: "Você já fez essa busca", description: "A busca existente vai ser atualizada." })
+          }
           if (update.type === "progress") setProgress({ done: update.done, total: update.total })
           if (update.type === "results") {
             setProgress({ done: update.done, total: update.total })
@@ -106,6 +145,7 @@ export default function SearchCandidates() {
   }
 
   const companies = data?.companies ?? []
+  const shownVacancy = data?.vacancies.find((v) => v.id === viewingVacancy)
 
   return (
     <>
@@ -114,6 +154,48 @@ export default function SearchCandidates() {
         description="Escolha a empresa e a vaga: o sistema procura os currículos salvos mais parecidos, e a IA mostra os que servem para a vaga."
       />
 
+      {listing && (
+        <SearchHistoryList
+          searches={history}
+          noun="currículo"
+          viewLabel="Ver vaga"
+          onOpen={openSearch}
+          onView={(s) => setViewingVacancy(s.source_id)}
+          onNew={() => {
+            reset()
+            setListing(false)
+          }}
+        />
+      )}
+
+      {!listing && (history.length > 0 || results !== null) && (
+        <div className="flex flex-wrap gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              reset()
+              setListing(true)
+              void loadHistory()
+            }}
+          >
+            Minhas buscas
+          </Button>
+          {results !== null && vacancyId !== null && (
+            <>
+              <Button variant="outline" size="sm" disabled={searching} onClick={() => search(true)}>
+                Atualizar busca
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => setViewingVacancy(vacancyId)}>
+                <EyeIcon data-icon="inline-start" />
+                Ver vaga
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+
+      {!listing && (
       <Card className="grid gap-4 p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
         <Field>
           <FieldLabel htmlFor="search-company">Empresa</FieldLabel>
@@ -165,13 +247,14 @@ export default function SearchCandidates() {
             </SelectContent>
           </Select>
         </Field>
-        <Button onClick={search} disabled={vacancyId === null || searching}>
+        <Button onClick={() => search(false)} disabled={vacancyId === null || searching}>
           {searching ? <Spinner data-icon="inline-start" /> : <SearchIcon data-icon="inline-start" />}
           Buscar candidatos
         </Button>
       </Card>
+      )}
 
-      {companies.length === 0 && data && (
+      {!listing && companies.length === 0 && data && (
         <Empty className="border">
           <EmptyHeader>
             <EmptyMedia variant="icon">
@@ -183,14 +266,7 @@ export default function SearchCandidates() {
         </Empty>
       )}
 
-      {searching && (
-        <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
-          <Spinner />
-          {progress && progress.total > 0
-            ? `A IA está conferindo os currículos: ${progress.done} de ${progress.total}`
-            : "Procurando currículos parecidos..."}
-        </p>
-      )}
+      {searching && <SearchProgress progress={progress} noun="currículos" />}
 
       {!searching && results !== null && results.length === 0 && (
         <Empty className="border">
@@ -234,6 +310,28 @@ export default function SearchCandidates() {
       )}
 
       <CandidateViewDialog id={viewing} onClose={() => setViewing(null)} />
+
+      <Dialog open={viewingVacancy !== null} onOpenChange={(open) => !open && setViewingVacancy(null)}>
+        <DialogContent className="max-h-[92svh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{shownVacancy?.name ?? "Carregando..."}</DialogTitle>
+          </DialogHeader>
+          {shownVacancy &&
+            [
+              ["Sobre a vaga", shownVacancy.description],
+              ["Requisitos", shownVacancy.requirements],
+              ["Responsabilidades", shownVacancy.responsibilities],
+            ].map(
+              ([title, text]) =>
+                text && (
+                  <div key={title} className="flex flex-col gap-1">
+                    <h4 className="text-sm font-semibold">{title}</h4>
+                    <p className="whitespace-pre-line text-sm text-muted-foreground">{text}</p>
+                  </div>
+                ),
+            )}
+        </DialogContent>
+      </Dialog>
     </>
   )
 }

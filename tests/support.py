@@ -33,6 +33,7 @@ class FakeProducer:
         self.email_publisher = RecordingPublisher()
         self.vacancy_vector_publisher = RecordingPublisher()
         self.resume_vector_publisher = RecordingPublisher()
+        self.search_publisher = RecordingPublisher()
 
     async def close(self):
         return None

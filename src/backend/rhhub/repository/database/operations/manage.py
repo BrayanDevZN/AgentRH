@@ -17,9 +17,16 @@ from .company_invitation import CompanyInvitationOperations
 from .company_member import CompanyMemberOperations
 from .company_photo import CompanyPhotoOperations
 from .dead_letter import DeadLetterOperations
+from .execution import ExecutionOperations
+from .exec_company import ExecCompanyOperations
+from .exec_resume import ExecResumeOperations
+from .exec_vacancy import ExecVacancyOperations
 from .notification import NotificationOperations
 from .resume import ResumeOperations
 from .saved_resume import SavedResumeOperations
+from .search import SearchOperations
+from .search_resume import SearchResumeOperations
+from .search_vacancy import SearchVacancyOperations
 from .user import UserOperations
 from .user_photo import UserPhotoOperations
 from .vacancy import VacancyOperations
@@ -44,4 +51,11 @@ class OperationsManager:
         self.saved_resume_operations = SavedResumeOperations(sessions)
         self.notification_operations = NotificationOperations(sessions)
         self.dead_letter_operations = DeadLetterOperations(sessions)
-        log.info("Operações do banco prontas (13 tabelas)")
+        self.search_operations = SearchOperations(sessions)
+        self.search_vacancy_operations = SearchVacancyOperations(sessions)
+        self.search_resume_operations = SearchResumeOperations(sessions)
+        self.execution_operations = ExecutionOperations(sessions)
+        self.exec_company_operations = ExecCompanyOperations(sessions)
+        self.exec_resume_operations = ExecResumeOperations(sessions)
+        self.exec_vacancy_operations = ExecVacancyOperations(sessions)
+        log.info("Operações do banco prontas (20 tabelas)")

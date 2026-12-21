@@ -8,7 +8,8 @@ from fastapi import APIRouter, File, Form, Response, UploadFile
 from pydantic import BaseModel
 
 import exceptions as ex
-from repository.database.models import ResumeStatus
+from repository.database.models import ExecutionType, ResumeStatus
+from service.execution import RESUME
 from service.resume import MAX_BYTES
 
 from .. import views as v
@@ -34,13 +35,16 @@ async def submit(actor: Actor, c: Container, vacancyId: str = Form(...), file: U
     análise na fila."""
     data = await read_upload(file, MAX_BYTES, "O currículo pode ter no máximo 5 MB.") if file else None
     saved_id = parse_id(savedResumeId, "Currículo salvo") if savedResumeId else None
-    saved = await c.resume_service.submit(actor, parse_id(vacancyId, "Vaga"), file.filename if file else None, data,
-                                          saved_id)
+    vacancy_id = parse_id(vacancyId, "Vaga")
+    async with c.execution.track(RESUME, ExecutionType.INSERT) as run:
+        saved = await c.resume_service.submit(actor, vacancy_id, file.filename if file else None, data, saved_id)
+        await run.target(saved.id)
     return v.resume_view(saved)
 
 
 @router.get("/me")
 async def mine(actor: Actor, c: Container):
+    await c.execution.wait(RESUME)
     return [v.resume_view(r) for r in await c.resume_service.list_mine(actor)]
 
 
@@ -69,26 +73,36 @@ async def all_resumes(actor: Actor, c: Container, status: str | None = None, vac
         except ValueError:
             raise ex.Invalid("Status inválido: use pending, aproved ou recuse.") from None
     vacancy = parse_id(vacancyId, "Vaga") if vacancyId is not None else None
+    await c.execution.wait(RESUME)
     return await _with_names(c, await c.resume_service.list_all(actor, parsed, vacancy))
 
 
 @router.get("/{id}")
 async def get(id: str, actor: Actor, c: Container):
-    return v.resume_view(await c.resume_service.get(actor, parse_id(id)))
+    resume_id = parse_id(id)
+    await c.execution.wait(RESUME, resume_id)
+    return v.resume_view(await c.resume_service.get(actor, resume_id))
 
 
 @router.get("/{id}/file")
 async def file(id: str, actor: Actor, c: Container):
-    return attachment(await c.resume_service.file(actor, parse_id(id)))
+    resume_id = parse_id(id)
+    await c.execution.wait(RESUME, resume_id)
+    return attachment(await c.resume_service.file(actor, resume_id))
 
 
 @router.patch("/{id}/stage")
 async def move_stage(id: str, body: StageRequest, actor: Actor, c: Container):
     """Quem tem `resumes` na empresa da vaga move o candidato aprovado e ele é avisado por e-mail."""
-    return v.resume_view(await c.stage_service.move(actor, parse_id(id), body.stage))
+    resume_id = parse_id(id)
+    async with c.execution.track(RESUME, ExecutionType.UPDATE, resume_id):
+        moved = await c.stage_service.move(actor, resume_id, body.stage)
+    return v.resume_view(moved)
 
 
 @router.delete("/{id}", status_code=204)
 async def delete(id: str, actor: Actor, c: Container):
-    await c.resume_service.delete(actor, parse_id(id))
+    resume_id = parse_id(id)
+    async with c.execution.track(RESUME, ExecutionType.DELETE, resume_id):
+        await c.resume_service.delete(actor, resume_id)
     return Response(status_code=204)

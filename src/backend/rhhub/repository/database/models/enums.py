@@ -36,3 +36,14 @@ class InviteStatus(str, Enum):
 class DeadLetterStatus(str, Enum):
     FAILED = "failed"
     RESOLVED = "resolved"
+
+
+class SearchType(str, Enum):
+    RESUME = "resume"
+    VACANCY = "vacancy"
+
+
+class ExecutionType(str, Enum):
+    INSERT = "insert"
+    UPDATE = "update"
+    DELETE = "delete"

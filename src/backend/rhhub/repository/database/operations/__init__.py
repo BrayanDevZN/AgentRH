@@ -9,10 +9,17 @@ from .company_invitation import CompanyInvitationOperations
 from .company_member import CompanyMemberOperations
 from .company_photo import CompanyPhotoOperations
 from .dead_letter import DeadLetterOperations
+from .execution import ExecutionOperations
+from .exec_company import ExecCompanyOperations
+from .exec_resume import ExecResumeOperations
+from .exec_vacancy import ExecVacancyOperations
 from .manage import OperationsManager
 from .notification import NotificationOperations
 from .resume import ResumeOperations
 from .saved_resume import SavedResumeOperations
+from .search import SearchOperations
+from .search_resume import SearchResumeOperations
+from .search_vacancy import SearchVacancyOperations
 from .user import UserOperations
 from .user_photo import UserPhotoOperations
 from .vacancy import VacancyOperations
@@ -20,8 +27,10 @@ from .vacancy_invitation import VacancyInvitationOperations
 from .vacancy_photo import VacancyPhotoOperations
 
 __all__ = [
+    "ExecCompanyOperations", "ExecResumeOperations", "ExecVacancyOperations", "ExecutionOperations",
     "BaseOperations", "CompanyInvitationOperations", "CompanyMemberOperations", "CompanyOperations",
     "CompanyPhotoOperations", "DeadLetterOperations", "NotificationOperations", "OperationsManager", "PhotoOperations",
-    "ResumeOperations", "SavedResumeOperations", "UserOperations", "UserPhotoOperations",
+    "ResumeOperations", "SavedResumeOperations",
+    "SearchOperations", "SearchResumeOperations", "SearchVacancyOperations", "UserOperations", "UserPhotoOperations",
     "VacancyInvitationOperations", "VacancyOperations", "VacancyPhotoOperations", "join_permissions", "operation",
 ]

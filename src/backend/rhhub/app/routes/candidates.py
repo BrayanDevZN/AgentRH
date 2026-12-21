@@ -6,10 +6,12 @@ from fastapi import APIRouter
 
 import exceptions as ex
 from service.candidate_search import Batch
-from service.match import Progress
+from service.execution import VACANCY
+from service.match import Existing, Progress
 
 from .. import views as v
 from ..depends import Actor, Container, parse_id
+from ..views import iso
 from ..stream import ndjson
 from .resumes import attachment
 
@@ -17,6 +19,8 @@ router = APIRouter(prefix="/api/candidates")
 
 
 def _event(event) -> dict:
+    if isinstance(event, Existing):
+        return {"type": "existing", "searchId": event.search_id}
     if isinstance(event, Progress):
         return {"type": "progress", "done": event.done, "total": event.total}
     if isinstance(event, Batch):
@@ -26,18 +30,34 @@ def _event(event) -> dict:
 
 
 @router.get("/search")
-async def search(actor: Actor, c: Container, vacancyId: str | None = None):
+async def search(actor: Actor, c: Container, vacancyId: str | None = None, refresh: bool = False):
     """Os currículos salvos que a IA aprovou para a vaga (precisa da permissão `resumes` na empresa dela). Responde em
     NDJSON: `progress`, `results` (os aprovados de cada lote) e, no fim, `done`."""
     if vacancyId is None:
         raise ex.Invalid("Escolha a vaga.")
-    prepared = await c.candidate_search.prepare(actor, parse_id(vacancyId, "Vaga"))
+    vacancy_id = parse_id(vacancyId, "Vaga")
+    await c.execution.wait(VACANCY, vacancy_id)
+    prepared = await c.candidate_search.prepare(actor, vacancy_id, refresh)
 
     async def events():
         async for event in c.candidate_search.stream(actor, prepared):
             yield _event(event)
 
     return ndjson(events(), f"Busca de candidatos para {actor.email}")
+
+
+@router.get("/searches")
+async def searches(actor: Actor, c: Container):
+    """As buscas salvas de quem está logado."""
+    return [{"id": s.id, "source_id": vacancy.id, "title": vacancy.name, "company_id": vacancy.company_id,
+             "count": count, "updated_at": iso(s.updated_at or s.created_at)}
+            for s, vacancy, count in await c.candidate_search.saved_searches(actor)]
+
+
+@router.get("/searches/{id}")
+async def saved_search(id: str, actor: Actor, c: Container):
+    found = await c.candidate_search.saved_search(actor, parse_id(id, "Busca"))
+    return {"candidates": [v.candidate_view(h) for h in found]}
 
 
 @router.get("/{id}")

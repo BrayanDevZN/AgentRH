@@ -24,7 +24,8 @@ async def run(settings: Settings | None = None) -> None:
     c = Container(settings)
     await c.start()
     manager = ConsumerManager(settings, c.analyze, c.deliver_email, c.vacancy_vector_service,
-                              c.resume_indexing_service, c.aside.dead_letter_aside, c.producer.producer)
+                              c.resume_indexing_service, c.save_search, c.aside.dead_letter_aside,
+                              c.producer.producer)
     republisher = PendingResumeRepublisher(c.aside.resume_aside, c.producer.analysis_publisher)
 
     manager.start()

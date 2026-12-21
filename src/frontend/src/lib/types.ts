@@ -71,6 +71,7 @@ export type Candidate = {
 
 /** Uma linha do stream de /candidates/search. */
 export type CandidateEvent =
+  | { type: "existing"; searchId: number }
   | { type: "progress"; done: number; total: number }
   | { type: "results"; candidates: Candidate[]; done: number; total: number }
   | { type: "done"; unevaluated: number; cached: boolean }
@@ -159,6 +160,7 @@ export type Recommendations = { sent: number; failed: number; vacancies: Recomme
 
 /** Uma linha do stream de /recommendations. */
 export type RecommendationEvent =
+  | { type: "existing"; searchId: number }
   | { type: "progress"; done: number; total: number }
   | { type: "results"; vacancies: Recommended[]; done: number; total: number }
   | { type: "done"; sent: number; failed: number; unevaluated: number; cached: boolean }
@@ -188,6 +190,7 @@ export type Company = {
   vacancies: number
   my_permissions?: CompanyPermission[] // só para membros (e admins)
   is_owner?: boolean
+  is_member?: boolean // dona ou contratado: só quem é membro vê a equipe
   created_at: string
 }
 
@@ -211,4 +214,14 @@ export type Invitation = {
 
 export function formatCnpj(cnpj: string) {
   return cnpj.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, "$1.$2.$3/$4-$5")
+}
+
+/** Uma busca salva: `source_id` é o currículo (vagas para você) ou a vaga (buscar candidatos) usado nela. */
+export type SavedSearch = {
+  id: number
+  source_id: number
+  title: string
+  company_id?: number
+  count: number
+  updated_at: string
 }

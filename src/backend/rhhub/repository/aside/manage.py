@@ -19,9 +19,16 @@ from .company_invitation import CompanyInvitationAside
 from .company_member import CompanyMemberAside
 from .company_photo import CompanyPhotoAside
 from .dead_letter import DeadLetterAside
+from .execution import ExecutionAside
+from .exec_company import ExecCompanyAside
+from .exec_resume import ExecResumeAside
+from .exec_vacancy import ExecVacancyAside
 from .notification import NotificationAside
 from .resume import ResumeAside
 from .saved_resume import SavedResumeAside
+from .search import SearchAside
+from .search_resume import SearchResumeAside
+from .search_vacancy import SearchVacancyAside
 from .user import UserAside
 from .user_photo import UserPhotoAside
 from .vacancy import VacancyAside
@@ -49,4 +56,11 @@ class AsideManager:
         self.saved_resume_aside = SavedResumeAside(cache, operations.saved_resume_operations)
         self.notification_aside = NotificationAside(cache, operations.notification_operations)
         self.dead_letter_aside = DeadLetterAside(cache, operations.dead_letter_operations)
-        log.info("Cache-aside pronto (13 tabelas)")
+        self.search_aside = SearchAside(cache, operations.search_operations)
+        self.search_vacancy_aside = SearchVacancyAside(cache, operations.search_vacancy_operations)
+        self.search_resume_aside = SearchResumeAside(cache, operations.search_resume_operations)
+        self.execution_aside = ExecutionAside(cache, operations.execution_operations)
+        self.exec_company_aside = ExecCompanyAside(cache, operations.exec_company_operations)
+        self.exec_resume_aside = ExecResumeAside(cache, operations.exec_resume_operations)
+        self.exec_vacancy_aside = ExecVacancyAside(cache, operations.exec_vacancy_operations)
+        log.info("Cache-aside pronto (20 tabelas)")

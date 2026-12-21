@@ -13,11 +13,11 @@ from collections.abc import AsyncIterator
 
 import exceptions as ex
 from logs import log as _log
-from repository.database.models import SavedResume, User, Vacancy
+from repository.database.models import SavedResume, SearchType, User, Vacancy
 
 from .analyze import MAX_RESUME_CHARS
 from .company import CompanyAccess
-from .match import CACHE_TTL, Evaluated, Progress, ask_match, evaluate_in_batches
+from .match import CACHE_TTL, Evaluated, Existing, Progress, ask_match, evaluate_in_batches
 from .permissions import CompanyPermission
 
 log = _log.getChild("service.candidate_search")
@@ -44,6 +44,7 @@ class Search:
     vacancy: Vacancy
     candidates: list[tuple[CandidateHit, str]]  # (candidato, texto do currículo); do cache o texto vem vazio
     cached: bool = False
+    existing_id: int | None = None  # busca já salva para essa vaga
 
 
 @dataclasses.dataclass(frozen=True)
@@ -87,14 +88,15 @@ def vacancy_text(v: Vacancy) -> str:
 
 class CandidateSearchService:
     def __init__(self, resume_vector_store, saved_resume_aside, user_aside, vacancy_aside, resume_aside,
-                 vacancy_invitation_aside, access: CompanyAccess, extractor, agent, cache):
+                 vacancy_invitation_aside, access: CompanyAccess, extractor, agent, cache, history):
         self.store, self.saved, self.users, self.vacancies = (resume_vector_store, saved_resume_aside, user_aside,
                                                               vacancy_aside)
         self.resumes, self.invites, self.access, self.extractor = (resume_aside, vacancy_invitation_aside, access,
                                                                    extractor)
         self.agent, self.cache = agent, cache
+        self.history = history
 
-    async def prepare(self, actor: User, vacancy_id: int) -> Search:
+    async def prepare(self, actor: User, vacancy_id: int, refresh: bool = False) -> Search:
         """Tudo o que pode falhar com um status HTTP, antes de o stream começar: confere a permissão, olha o cache e,
         sem ele, faz a busca por similaridade com reranking e lê os currículos encontrados."""
         vacancy = await self.vacancies.find_by_id(vacancy_id)
@@ -103,11 +105,13 @@ class CandidateSearchService:
         await self.access.require(actor, vacancy.company_id, CompanyPermission.RESUMES,
                                   "Você não pode buscar candidatos para essa empresa.")
 
-        cached = await self.cache.cache_list_get(cache_key(actor.id, vacancy_id))
+        existing = await self.history.find(actor.id, SearchType.RESUME, vacancy_id)
+        existing_id = existing.id if existing else None
+        cached = None if refresh else await self.cache.cache_list_get(cache_key(actor.id, vacancy_id))
         if cached is not None:
             found = await self._hits(actor, vacancy_id, cached)
             log.info("Busca de candidatos da vaga %s por %s: %d do cache", vacancy_id, actor.email, len(found))
-            return Search(vacancy, [(hit, "") for hit in found], cached=True)
+            return Search(vacancy, [(hit, "") for hit in found], cached=True, existing_id=existing_id)
 
         hits = await self.store.query(vacancy_text(vacancy), limit=RESULTS * 2, min_score=MIN_SCORE,
                                       candidates=CANDIDATES)
@@ -121,12 +125,14 @@ class CandidateSearchService:
                 break
         log.info("Busca de candidatos da vaga %s por %s: %d para a IA avaliar", vacancy_id, actor.email,
                  len(candidates))
-        return Search(vacancy, candidates)
+        return Search(vacancy, candidates, existing_id=existing_id)
 
     async def stream(self, actor: User, search: Search) -> AsyncIterator[Progress | Batch | Finished]:
         total = len(search.candidates)
         approved: list[CandidateHit] = []
         unevaluated = 0
+        if search.existing_id is not None:
+            yield Existing(search.existing_id)
         yield Progress(0, total)
 
         async for event in self._evaluated(search):
@@ -143,7 +149,31 @@ class CandidateSearchService:
         if not search.cached and not unevaluated:
             await self.cache.cache_list_set(cache_key(actor.id, search.vacancy.id),
                                             [{"id": h.saved.id, "score": h.score} for h in approved], CACHE_TTL)
+        if not unevaluated:  # com erro da IA, a busca salva fica como estava
+            await self.history.publish(actor.id, SearchType.RESUME, search.vacancy.id,
+                                       [{"saved_resume_id": h.saved.id, "score": h.score} for h in approved])
         yield Finished(unevaluated, search.cached)
+
+    async def saved_searches(self, actor: User) -> list[tuple]:
+        """(busca, vaga usada, quantos currículos), só das empresas em que a pessoa ainda pode ver currículos."""
+        allowed = None if actor.is_admin else set(
+            await self.access.company_ids_with(actor, CompanyPermission.RESUMES))
+        found = []
+        for search in await self.history.list(actor.id, SearchType.RESUME):
+            vacancy = await self.vacancies.find_by_id(search.vacancy_id)
+            if vacancy is not None and (allowed is None or vacancy.company_id in allowed):
+                found.append((search, vacancy, len(await self.history.items(search))))
+        return found
+
+    async def saved_search(self, actor: User, search_id: int) -> list[CandidateHit]:
+        search = await self.history.get(actor.id, SearchType.RESUME, search_id)
+        vacancy = await self.vacancies.find_by_id(search.vacancy_id)
+        if vacancy is None:
+            raise ex.NotFound("Vaga não encontrada.")
+        await self.access.require(actor, vacancy.company_id, CompanyPermission.RESUMES,
+                                  "Você não pode buscar candidatos para essa empresa.")
+        rows = sorted(await self.history.items(search), key=lambda r: r.score, reverse=True)
+        return await self._hits(actor, vacancy.id, [{"id": r.saved_resume_id, "score": r.score} for r in rows])
 
     async def _evaluated(self, search: Search) -> AsyncIterator[Progress | Evaluated]:
         total = len(search.candidates)

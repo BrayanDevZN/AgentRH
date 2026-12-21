@@ -33,6 +33,13 @@ class Progress:
 
 
 @dataclass(frozen=True)
+class Existing:
+    """Já havia uma busca para esse currículo ou vaga: ela vai ser atualizada."""
+
+    search_id: int
+
+
+@dataclass(frozen=True)
 class Evaluated:
     """Um lote pronto, na ordem de entrada."""
 

@@ -92,6 +92,7 @@ class Kafka:
     analysis_topic: str = "resume.analysis"
     vector_topic: str = "vacancy.vector"
     resume_vector_topic: str = "resume.vector"
+    search_topic: str = "search.save"
 
     @property
     def has_api_key(self) -> bool:
@@ -239,6 +240,7 @@ class Settings:
                 retry_interval=float(_env("KAFKA_RETRY_INTERVAL", default="2")),
                 vector_topic=_env("KAFKA_VECTOR_TOPIC", default="vacancy.vector"),
                 resume_vector_topic=_env("KAFKA_RESUME_VECTOR_TOPIC", default="resume.vector"),
+                search_topic=_env("KAFKA_SEARCH_TOPIC", default="search.save"),
             ),
             qdrant=Qdrant(
                 url=_env("QDRANT_URL"),

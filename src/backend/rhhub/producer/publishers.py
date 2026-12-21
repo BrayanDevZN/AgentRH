@@ -70,3 +70,14 @@ class ResumeVectorPublisher(_VectorPublisher):
     """Pede para indexar (`upsert`) ou apagar (`delete`) um currículo salvo no Qdrant. A chave é o id do currículo."""
 
     topic_attr, id_field = "resume_vector", "savedResumeId"
+
+
+class SearchPublisher:
+    """Pede para gravar uma busca terminada, com todos os itens. A chave é o usuário."""
+
+    def __init__(self, producer: KafkaProducer, topics: KafkaTopics):
+        self.producer, self.topics = producer, topics
+
+    async def publish(self, user_id: int, type_: str, source_id: int, items: list[dict]) -> None:
+        await self.producer.send(self.topics.search, str(user_id),
+                                 json.dumps({"userId": user_id, "type": type_, "sourceId": source_id, "items": items}))

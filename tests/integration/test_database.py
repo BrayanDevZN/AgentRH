@@ -1,9 +1,12 @@
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 import exceptions as ex
 from consumers.consumer import dead_letter_of
 from repository.database.manage import DatabaseManager
-from repository.database.models import DeadLetterStatus, Notification, Resume, ResumeStatus, Role, Vacancy
+from repository.database.models import (DeadLetterStatus, Execution, ExecutionType, Notification, Resume, ResumeStatus, Role, Search, SearchType,
+                                        Vacancy)
 from repository.database.url import DatabaseUrl
 from tests.support import user
 
@@ -128,6 +131,21 @@ async def test_avisos(db):
         await repo.create(Notification(user_id=999, title="t", message="m"))
 
 
+async def test_buscas_e_itens(db):
+    u, v = await make_user(db), await make_vacancy(db)
+    ops = db.operations
+    s = await ops.search_operations.create(Search(user_id=u.id, type=SearchType.VACANCY))
+    await ops.search_vacancy_operations.add_many(s.id, [{"vacancy_id": v.id, "score": 0.8}])
+    assert [x.vacancy_id for x in await ops.search_vacancy_operations.find_by_search(s.id)] == [v.id]
+    assert [x.id for x in await ops.search_operations.find_by_user(u.id)] == [s.id]
+    with pytest.raises(ex.Conflict):
+        await ops.search_vacancy_operations.add_many(s.id, [{"vacancy_id": v.id, "score": 0.8}])
+    with pytest.raises(ex.NotFound):
+        await ops.search_resume_operations.add_many(s.id, [{"saved_resume_id": 999, "score": 0.5}])
+    await ops.search_operations.delete_by_id(s.id)
+    assert await ops.search_vacancy_operations.find_by_search(s.id) == []
+
+
 async def test_dlq_nunca_duplica(db):
     repo = db.operations.dead_letter_operations
     failure = lambda: dead_letter_of("resume.analysis", "7", 1, 10, '{"resumeId": 7}',  # noqa: E731
@@ -140,3 +158,28 @@ async def test_dlq_nunca_duplica(db):
     assert await repo.find_all() and await repo.find_all(DeadLetterStatus.FAILED) == []
     with pytest.raises(ex.NotFound):
         await repo.mark_resolved(999)
+
+
+async def test_busca_por_origem_e_atualizacao(db):
+    u, v = await make_user(db), await make_vacancy(db)
+    ops = db.operations
+    s = await ops.search_operations.create(Search(user_id=u.id, type=SearchType.RESUME, vacancy_id=v.id))
+    found = await ops.search_operations.find_by_source(u.id, SearchType.RESUME, v.id)
+    assert found.id == s.id and found.source_id == v.id
+    await ops.search_vacancy_operations.replace(s.id, [{"vacancy_id": v.id, "score": 0.4}])
+    await ops.search_vacancy_operations.replace(s.id, [{"vacancy_id": v.id, "score": 0.9}])
+    assert [x.score for x in await ops.search_vacancy_operations.find_by_search(s.id)] == [0.9]
+    with pytest.raises(ex.Conflict):
+        await ops.search_operations.create(Search(user_id=u.id, type=SearchType.RESUME, vacancy_id=v.id))
+
+
+async def test_execucao_pendente_e_terminada(db):
+    ops, since = db.operations, datetime.now(timezone.utc) - timedelta(seconds=30)
+    e = await ops.execution_operations.create(Execution(type=ExecutionType.UPDATE))
+    await ops.exec_vacancy_operations.add(e.id, 7)
+    assert await ops.exec_vacancy_operations.has_pending(7, since)
+    assert await ops.exec_vacancy_operations.has_pending(None, since)
+    assert not await ops.exec_vacancy_operations.has_pending(8, since)
+    assert not await ops.exec_resume_operations.has_pending(None, since)
+    await ops.execution_operations.finish(e.id)
+    assert not await ops.exec_vacancy_operations.has_pending(7, since)

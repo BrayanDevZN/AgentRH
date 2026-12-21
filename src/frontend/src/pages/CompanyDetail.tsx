@@ -371,7 +371,7 @@ export default function CompanyDetail() {
   }
 
   const { company, vacancies } = data
-  const isMember = company.my_permissions !== undefined
+  const isMember = company.is_member === true
   const can = (p: CompanyPermission) => !!company.my_permissions?.includes(p)
 
   async function confirmDelete() {

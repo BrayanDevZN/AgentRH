@@ -5,10 +5,17 @@ from .company_invitation import CompanyInvitation
 from .company_member import CompanyMember
 from .company_photo import CompanyPhoto
 from .dead_letter import DeadLetter
-from .enums import AuthProvider, DeadLetterStatus, Gender, InviteStatus, ResumeStatus, Role
+from .enums import AuthProvider, DeadLetterStatus, ExecutionType, Gender, InviteStatus, ResumeStatus, Role, SearchType
+from .exec_company import ExecCompany
+from .exec_resume import ExecResume
+from .exec_vacancy import ExecVacancy
+from .execution import Execution
 from .notification import Notification
 from .resume import Resume
 from .saved_resume import SavedResume
+from .search import Search
+from .search_resume import SearchResume
+from .search_vacancy import SearchVacancy
 from .user import User
 from .user_photo import UserPhoto
 from .vacancy import Vacancy
@@ -16,7 +23,9 @@ from .vacancy_invitation import VacancyInvitation
 from .vacancy_photo import VacancyPhoto
 
 __all__ = [
+    "ExecCompany", "ExecResume", "ExecVacancy", "Execution", "ExecutionType",
     "AuthProvider", "Company", "CompanyInvitation", "CompanyMember", "CompanyPhoto", "DeadLetter",
     "DeadLetterStatus", "Gender", "InviteStatus", "Notification", "Resume", "ResumeStatus", "Role", "SavedResume",
+    "Search", "SearchResume", "SearchType", "SearchVacancy",
     "User", "UserPhoto", "Vacancy", "VacancyInvitation", "VacancyPhoto",
 ]

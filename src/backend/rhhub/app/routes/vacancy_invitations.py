@@ -6,6 +6,8 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 import exceptions as ex
+from repository.database.models import ExecutionType
+from service.execution import RESUME
 
 from .. import views as v
 from ..depends import Actor, Container, parse_id
@@ -41,7 +43,8 @@ async def mine(actor: Actor, c: Container):
 @router.post("/{id}/accept")
 async def accept(id: str, actor: Actor, c: Container):
     """Aceitar é se candidatar à vaga com o currículo do convite; a análise da IA começa em seguida."""
-    done = await c.vacancy_invite_service.accept(actor, parse_id(id))
+    async with c.execution.track(RESUME, ExecutionType.INSERT):
+        done = await c.vacancy_invite_service.accept(actor, parse_id(id))
     return await _view(c, actor, done.id)
 
 

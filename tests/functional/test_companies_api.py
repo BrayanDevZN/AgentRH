@@ -297,4 +297,5 @@ def test_admin_do_sistema_pode_tudo_em_qualquer_empresa(env, dona, admin):
     assert admin.get(f"/api/companies/{c['id']}").json()["my_permissions"]  # admin vê todas as permissões
     assert admin.post("/api/vacancies", json={"companyId": c["id"], "name": "Dev", "description": "d"}).status_code == 201
     assert admin.patch(f"/api/companies/{c['id']}", json={"niche": "Outro"}).status_code == 200
+    assert admin.get(f"/api/companies/{c['id']}/members").status_code == 403  # a equipe é só de quem faz parte
     assert admin.delete(f"/api/companies/{c['id']}").status_code == 204
