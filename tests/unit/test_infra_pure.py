@@ -6,25 +6,20 @@ import exceptions as ex
 from auth import CodePurpose
 from config.settings import Kafka, Settings, _normalize_origin, find_env_file, load_env_file
 from consumers.messages import parse_analysis, parse_email, parse_resume_vector, parse_vacancy_vector
-from repository.database.url import DatabaseUrl
+from repository.database import DatabaseManager
 from service.composer import HtmlEmailComposer, escape
 from topics import connection_kwargs, parse_bootstrap
 from utils.sender import EmailMessage, validate
 
 class TestDatabaseUrl:
-    @pytest.mark.parametrize("raw", [None, "", "none", "NULL"])
-    def test_sem_url_usa_sqlite(self, raw):
-        assert DatabaseUrl.parse(raw, "./x.db").kind == "sqlite"
+    def test_sem_url_usa_sqlite(self):
+        db = DatabaseManager()
+        assert db.url is None and db.connection.engine.dialect.name == "sqlite"
 
-    def test_postgres_com_usuario_codificado(self):
-        u = DatabaseUrl.parse("postgresql+asyncpg://us%40er:p%23ss@host:6543/banco?sslmode=require", "x")
-        assert (u.host, u.port, u.database, u.user, u.password, u.ssl) == ("host", 6543, "banco", "us@er", "p#ss", True)
-        assert DatabaseUrl.parse("postgres://u:p@h/db", "x").port == 5432
-
-    @pytest.mark.parametrize("raw", ["mysql://u:p@h/db", "semesquema", "postgresql://h/"])
+    @pytest.mark.parametrize("raw", ["mysql://u:p@h/db", "semesquema", "postgresql://u:p@h/db"])
     def test_invalida(self, raw):
         with pytest.raises(ex.ConfigurationError):
-            DatabaseUrl.parse(raw, "x")
+            DatabaseManager(raw)
 
 
 class TestKafkaConfig:

@@ -1,5 +1,5 @@
 """Criação da engine assíncrona e teste da conexão. Recebe a URL do driver já pronta (postgresql+asyncpg ou
-sqlite+aiosqlite); quem interpreta a DATABASE_URL é o url.py."""
+sqlite+aiosqlite); para SSL, use ?ssl=require na URL."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ log = _log.getChild("database.engine")
 
 
 class DatabaseEngine:
-    def __init__(self, url: str, pool_size: int = 10, ssl: bool = False):
+    def __init__(self, url: str, pool_size: int = 10):
         try:
             parsed = make_url(url)
         except Exception as e:  # noqa: BLE001
@@ -34,13 +34,12 @@ class DatabaseEngine:
                                         "(use postgresql+asyncpg ou sqlite+aiosqlite)")
         self.description = (f"PostgreSQL {parsed.host}:{parsed.port or 5432}/{parsed.database}" if self.postgres
                             else f"SQLite {parsed.database}")
-        self.engine: AsyncEngine = self._create(url, parsed.database, pool_size, ssl)
+        self.engine: AsyncEngine = self._create(url, parsed.database, pool_size)
 
-    def _create(self, url: str, sqlite_file: str | None, pool_size: int, ssl: bool) -> AsyncEngine:
+    def _create(self, url: str, sqlite_file: str | None, pool_size: int) -> AsyncEngine:
         try:
             if self.postgres:
-                engine = create_async_engine(url, pool_size=pool_size, max_overflow=pool_size, pool_pre_ping=True,
-                                             connect_args={"ssl": True} if ssl else {})
+                engine = create_async_engine(url, pool_size=pool_size, max_overflow=pool_size, pool_pre_ping=True)
             else:
                 if sqlite_file:
                     os.makedirs(os.path.dirname(os.path.abspath(sqlite_file)) or ".", exist_ok=True)

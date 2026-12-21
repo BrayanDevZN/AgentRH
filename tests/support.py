@@ -57,7 +57,7 @@ def memory_cache() -> CacheManager:
 
 
 def make_settings(tmp_path, **changes) -> Settings:
-    base = dict(environment="test", sqlite_path=str(tmp_path / "rhhub.db"), jwt_secret="t" * 40,
+    base = dict(environment="test", jwt_secret="t" * 40,
                 admin_email="root@gmail.com", admin_password="Senha1234", rate_limit=1000, global_rate_limit=100000)
     base.update(changes)
     return Settings(**base)

@@ -29,7 +29,7 @@ def create_app(settings: Settings | None = None, container: Container | None = N
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if start_container:
-            await c.start()
+            await c.start(migrate=True)  # só a API: duas cópias ao mesmo tempo colidiriam
         yield
         await c.close()
 

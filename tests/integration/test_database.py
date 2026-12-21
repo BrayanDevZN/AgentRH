@@ -7,7 +7,6 @@ from consumers.consumer import dead_letter_of
 from repository.database.manage import DatabaseManager
 from repository.database.models import (DeadLetterStatus, Execution, ExecutionType, Notification, Resume, ResumeStatus, Role, Search, SearchType,
                                         Vacancy)
-from repository.database.url import DatabaseUrl
 from tests.support import user
 
 JPEG = b"\xff\xd8\xff\xe0data"
@@ -15,7 +14,7 @@ PNG = b"\x89PNG\r\n\x1a\nxx"
 
 
 def new_database(path) -> DatabaseManager:
-    return DatabaseManager(DatabaseUrl.parse("none", str(path)))
+    return DatabaseManager(f"sqlite+aiosqlite:///{path}")
 
 
 @pytest.fixture
@@ -183,3 +182,19 @@ async def test_execucao_pendente_e_terminada(db):
     assert not await ops.exec_resume_operations.has_pending(None, since)
     await ops.execution_operations.finish(e.id)
     assert not await ops.exec_vacancy_operations.has_pending(7, since)
+
+
+async def test_copia_os_dados_para_outro_banco(db, tmp_path):
+    await make_user(db)
+    other = new_database(tmp_path / "novo.db")
+    try:
+        copied = await db.migrator.copy(other.connection.engine)
+        assert copied["users"] == 1
+        assert len(await other.migrator.existing_tables()) == len(other.migrator.model_tables())
+        with pytest.raises(ex.Conflict):  # o destino já tem dados
+            await db.migrator.copy(other.connection.engine)
+    finally:
+        await other.close()
+    assert db.migrator.get_local() is None
+    (tmp_path / "rhhub.db").touch()
+    assert db.migrator.get_local().startswith("sqlite+aiosqlite:///")

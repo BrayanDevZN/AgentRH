@@ -21,8 +21,17 @@ for _name in ("DATABASE_URL", "REDIS_HOST", "REDIS_PORT", "REDIS_PASSWORD", "KAF
     os.environ.pop(_name, None)
 os.environ["ENVIRONMENT"] = "test"
 os.environ["ENV_FILE"] = str(_TMP / "sem.env")
-os.environ["SQLITE_PATH"] = str(_TMP / "rhhub.db")
 os.environ["LOG_DIR"] = str(_TMP / "logs")
+
+from repository.database import url as database_url  # noqa: E402 - só depois do ambiente acima
+
+database_url.SQLITE_PATH = str(_TMP / "rhhub.db")
+
+
+@pytest.fixture(autouse=True)
+def banco_local_isolado(tmp_path, monkeypatch):
+    """Cada teste tem o seu banco local: o de verdade nunca é tocado."""
+    monkeypatch.setattr(database_url, "SQLITE_PATH", str(tmp_path / "rhhub.db"))
 
 
 def pytest_collection_modifyitems(items):

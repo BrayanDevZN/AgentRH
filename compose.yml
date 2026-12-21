@@ -2,7 +2,8 @@
 name: rhhub
 
 x-backend-env: &backend-env
-  DATABASE_URL: postgresql+asyncpg://rhhub:${POSTGRES_PASSWORD:-rhhub}@postgres:5432/rhhub
+  # none: SQLite local (./data/rhhub.db), no volume que a API e o consumer dividem
+  DATABASE_URL: none
   REDIS_HOST: redis
   REDIS_PASSWORD: ${REDIS_PASSWORD:-rhhub}
   KAFKA_URL: kafka:9092
@@ -24,20 +25,6 @@ x-backend-env: &backend-env
   password_user: ${password_user:-}
 
 services:
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: rhhub
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-rhhub}
-      POSTGRES_DB: rhhub
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U rhhub -d rhhub"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-rhhub}", "--save", "", "--appendonly", "no"]
@@ -77,6 +64,8 @@ services:
       dockerfile: Dockerfile.Api
     extra_hosts:
       - "host.docker.internal:host-gateway"  # a API chama a IA no filtro de vagas
+    volumes:
+      - appdata:/app/data
     environment:
       <<: *backend-env
       JWT_SECRET: ${JWT_SECRET:-}
@@ -90,7 +79,6 @@ services:
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-}
     depends_on:
-      postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
       kafka: { condition: service_healthy }
       qdrant: { condition: service_started }
@@ -108,13 +96,15 @@ services:
     environment:
       <<: *backend-env
       PORT: "8081"
+    volumes:
+      - appdata:/app/data
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
-      postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
       kafka: { condition: service_healthy }
       qdrant: { condition: service_started }
+      api: { condition: service_healthy }  # a API cria as tabelas primeiro
 
   front:
     build:
@@ -128,6 +118,6 @@ services:
       api: { condition: service_healthy }
 
 volumes:
-  pgdata:
+  appdata:
   kafkadata:
   qdrantdata:

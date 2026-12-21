@@ -364,7 +364,7 @@ Sem `DATABASE_URL` a API usa SQLite. Sem Redis ela segue funcionando, sem cache,
 |---|---|
 | `ADMIN_EMAIL` · `ADMIN_PASSWORD` | **Opcionais.** Se definidos, criam o admin raiz na subida. Sem eles, o primeiro acesso cria o administrador (veja abaixo) |
 | `JWT_SECRET` | Segredo dos tokens (32+ caracteres) |
-| `DATABASE_URL` · `REDIS_HOST` · `REDIS_PORT` · `REDIS_PASSWORD` · `KAFKA_URL` | Conexões. `DATABASE_URL` no formato `postgresql+asyncpg://…`; sem ela, a API usa SQLite (`SQLITE_PATH`) |
+| `DATABASE_URL` · `REDIS_HOST` · `REDIS_PORT` · `REDIS_PASSWORD` · `KAFKA_URL` | Conexões. `DATABASE_URL` no formato `postgresql+asyncpg://…`; sem ela, a API usa SQLite (`./data/rhhub.db`) |
 | `QDRANT_URL` · `QDRANT_KEY` | Servidor Qdrant e chave (opcional). **Sem `QDRANT_URL` o Qdrant roda local, em disco** (`QDRANT_PATH`, padrão `./data/qdrant`) e as collections (`QDRANT_COLLECTION`, padrão `vacancies`, e `QDRANT_RESUMES_COLLECTION`, padrão `resumes`) são criadas se não existir. O modo local aceita um processo só: quem grava é o consumer |
 | `EMBEDDING_MODEL` · `EMBEDDING_DIMENSION` | Modelo do sentence-transformers, carregado ao iniciar. Vazio: `paraphrase-multilingual-MiniLM-L12-v2` (384). Em outro modelo, a dimensão vem do próprio modelo; se você definir uma que não bate, o app avisa |
 | `RERANKING_MODEL` | Cross-encoder que ordena os candidatos da recomendação (a porcentagem mostrada é a similaridade real do vetor) (vazio: `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`; `none` desliga). Carregado ao iniciar |

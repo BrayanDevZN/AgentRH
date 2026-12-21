@@ -23,8 +23,8 @@ log = _log.getChild("database.manage")
 
 
 class ConnectionManager:
-    def __init__(self, url: str, pool_size: int = 10, ssl: bool = False):
-        self._database = DatabaseEngine(url, pool_size, ssl)
+    def __init__(self, url: str, pool_size: int = 10):
+        self._database = DatabaseEngine(url, pool_size)
         self.sessions = make_session(self._database.engine)
 
     @property

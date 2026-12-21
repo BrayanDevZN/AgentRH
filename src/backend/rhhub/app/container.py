@@ -111,11 +111,13 @@ class Container:
         self.resume_indexing_service = ResumeIndexingService(a.saved_resume_aside, self.extractor,
                                                              self.vector.resume_vector_store)
 
-    async def start(self) -> None:
+    async def start(self, migrate: bool = False) -> None:
         """Sobe o banco, confere Redis, Qdrant e tópicos e prepara o admin raiz. Só o banco é obrigatório: Redis,
         Qdrant e Kafka fora do ar viram aviso, e o app sobe."""
         log.info("Iniciando a aplicação (ambiente: %s)", self.settings.environment)
         await self.database.start()
+        if migrate:  # antes de criar o admin: o destino ainda precisa estar vazio
+            await self.database.make_migrate()
         for name, step in (("Redis", self.cache.test), ("Qdrant", self._start_vector),
                            ("tópicos do Kafka", self.topic_ensurer.ensure)):
             try:

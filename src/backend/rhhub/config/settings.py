@@ -59,6 +59,11 @@ def _env(*names: str, default: str = "") -> str:
     return default
 
 
+def _url(value: str) -> str | None:
+    """Vazia ou "none" é o mesmo que não definida."""
+    return None if value.lower() in ("", "none", "null") else value
+
+
 def _bool(value: str, default: bool) -> bool:
     if value == "":
         return default
@@ -176,8 +181,7 @@ class Google:
 @dataclass(frozen=True)
 class Settings:
     environment: str = "production"
-    database_url: str = "none"
-    sqlite_path: str = "./data/rhhub.db"
+    database_url: str | None = None
     pool_size: int = 10
     redis: Redis = Redis()
     kafka: Kafka = Kafka()
@@ -228,8 +232,7 @@ class Settings:
         secure = _env("COOKIE_SECURE")
         return Settings(
             environment=_env("ENVIRONMENT", default="production"),
-            database_url=_env("DATABASE_URL", default="none"),
-            sqlite_path=_env("SQLITE_PATH", default="./data/rhhub.db"),
+            database_url=_url(_env("DATABASE_URL")),
             pool_size=int(_env("DATABASE_POOL_SIZE", default="10")),
             redis=Redis(_env("REDIS_HOST", default="localhost"), port, _env("REDIS_PASSWORD")),
             kafka=Kafka(

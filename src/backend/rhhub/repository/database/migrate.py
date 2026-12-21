@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
-from sqlalchemy import inspect
+import os
+
+from sqlalchemy import func, inspect, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.schema import CreateColumn
@@ -15,9 +17,12 @@ from sqlalchemy.schema import CreateColumn
 import exceptions as ex
 from logs import log as _log
 
+from . import url as database_url
 from .base import Base
 
 log = _log.getChild("database.migrate")
+
+COPY_BATCH = 200  # currículos e fotos são grandes: copia aos poucos
 
 
 def _register_models() -> None:
@@ -129,3 +134,65 @@ class Migrator:
         """Apaga e cria de novo (dados perdidos). Só roda com confirm=True."""
         await self.drop_tables(confirm)
         await self.create_tables()
+
+    @staticmethod
+    def get_local() -> str | None:
+        """A URL do banco local (SQLite), se o arquivo existir; senão, None."""
+        path = os.path.abspath(database_url.SQLITE_PATH)
+        if not os.path.isfile(path):
+            log.info("Não há banco local em %s", path)
+            return None
+        log.info("Banco local encontrado em %s", path)
+        return database_url.sqlite_url()
+
+    async def copy(self, new_engine: AsyncEngine) -> dict[str, int]:
+        """Copia os dados deste banco para o de `new_engine`, criando lá as tabelas que faltarem. É tudo ou nada (uma
+        transação só). As tabelas do destino precisam estar vazias (senão, Conflict). Devolve as linhas por tabela.
+        Não fecha nenhuma das engines: quem criou é que fecha."""
+        if new_engine is None:
+            log.error("copy chamado sem a engine de destino")
+            raise ex.Invalid("Informe a engine do novo banco")
+        _register_models()
+
+        def columns_of(conn) -> dict[str, set[str]]:
+            inspector = inspect(conn)
+            return {name: {c["name"] for c in inspector.get_columns(name)} for name in inspector.get_table_names()}
+
+        copied: dict[str, int] = {}
+        log.info("Início: cópia dos dados para o novo banco")
+        try:
+            async with self.engine.connect() as source, new_engine.begin() as target:
+                existing = await source.run_sync(columns_of)
+                await target.run_sync(Base.metadata.create_all)
+                for table in Base.metadata.sorted_tables:
+                    if await target.scalar(select(func.count()).select_from(table)):
+                        log.error("A tabela %s do destino já tem dados: nada foi copiado", table.name)
+                        raise ex.Conflict(f"O banco de destino já tem dados em {table.name}")
+                for table in Base.metadata.sorted_tables:  # quem é referenciado vem antes
+                    if table.name not in existing:
+                        log.warning("A tabela %s não existe na origem: nada a copiar", table.name)
+                        continue
+                    columns = [c for c in table.columns if c.name in existing[table.name]]
+                    result = await source.stream(select(*columns))
+                    copied[table.name] = 0
+                    async for rows in result.mappings().partitions(COPY_BATCH):
+                        await target.execute(table.insert(), [dict(row) for row in rows])
+                        copied[table.name] += len(rows)
+                    await self._fix_sequence(target, table)
+                    log.info("Tabela %s copiada: %d linha(s)", table.name, copied[table.name])
+        except SQLAlchemyError as e:
+            # só o tipo do erro: a mensagem do banco traz os valores das linhas (CPF, senha em hash...)
+            log.error("Falha ao copiar os dados: %s", type(e).__name__)
+            raise ex.ServiceUnavailable("Não foi possível copiar os dados para o novo banco") from e
+        log.info("Fim: cópia concluída, %d linha(s) em %d tabela(s)", sum(copied.values()), len(copied))
+        return copied
+
+    @staticmethod
+    async def _fix_sequence(conn, table) -> None:
+        """No PostgreSQL, os ids foram inseridos à mão: a sequência precisa continuar do maior deles."""
+        if conn.dialect.name != "postgresql" or "id" not in table.c:
+            return
+        last = await conn.scalar(select(func.max(table.c.id)))
+        if last is not None:
+            await conn.execute(text("SELECT setval(pg_get_serial_sequence(:t, 'id'), :v)"),
+                               {"t": table.name, "v": last})
