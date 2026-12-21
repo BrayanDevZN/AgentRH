@@ -9,9 +9,10 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
-import { Field, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Spinner } from "@/components/ui/spinner"
+import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
 import { api, errorMessage } from "@/lib/api"
 import { useCurrentUser } from "@/lib/auth"
@@ -32,6 +33,7 @@ export default function SearchCandidates() {
   const [history, setHistory] = useState<SavedSearch[]>([])
   const [listing, setListing] = useState(true) // começa no histórico; sem nenhuma busca, vai direto para o formulário
   const [viewingVacancy, setViewingVacancy] = useState<number | null>(null)
+  const [considerations, setConsiderations] = useState("") // opcional: o que a pessoa prefere ver nos currículos
 
   function loadHistory() {
     return api.candidates
@@ -49,6 +51,16 @@ export default function SearchCandidates() {
   useEffect(() => {
     void loadHistory()
   }, [])
+
+  async function deleteSearch(item: SavedSearch) {
+    try {
+      await api.candidates.deleteSearch(item.id)
+      toast.add({ title: "Busca excluída", type: "success" })
+      await loadHistory()
+    } catch (error) {
+      toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
+    }
+  }
 
   async function openSearch(item: SavedSearch) {
     reset()
@@ -108,6 +120,7 @@ export default function SearchCandidates() {
           }
         },
         controller.signal,
+        considerations,
       )
     } catch (error) {
       if (!controller.signal.aborted) toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
@@ -160,6 +173,7 @@ export default function SearchCandidates() {
           noun="currículo"
           viewLabel="Ver vaga"
           onOpen={openSearch}
+          onDelete={deleteSearch}
           onView={(s) => setViewingVacancy(s.source_id)}
           onNew={() => {
             reset()
@@ -251,6 +265,20 @@ export default function SearchCandidates() {
           {searching ? <Spinner data-icon="inline-start" /> : <SearchIcon data-icon="inline-start" />}
           Buscar candidatos
         </Button>
+        <Field className="sm:col-span-3">
+          <FieldLabel htmlFor="search-considerations">Considerações (opcional)</FieldLabel>
+          <Textarea
+            id="search-considerations"
+            rows={2}
+            maxLength={500}
+            placeholder="Ex.: prefiro quem já trabalhou com APIs em Python e tem experiência em equipes pequenas"
+            value={considerations}
+            onChange={(e) => setConsiderations(e.target.value)}
+          />
+          <FieldDescription>
+            O que você gostaria de ver no currículo. A IA leva isso em conta ao avaliar. Vale também para &quot;Atualizar busca&quot;.
+          </FieldDescription>
+        </Field>
       </Card>
       )}
 

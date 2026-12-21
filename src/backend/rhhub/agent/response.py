@@ -9,6 +9,7 @@ LM Studio locais não pedem). Prioridade: LLM_BASE_URL (+ LLM_API_KEY opcional) 
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -83,6 +84,9 @@ class FixedAgent:
     name = "fixed"
 
     async def respond(self, user_input: str, prompts: Sequence[str] = ()) -> str:
+        if "resume_choice" in prompts:  # escolhe o primeiro currículo da lista
+            found = re.search(r"RESUME_(\d+):", user_input)
+            return found[1] if found else FIXED_RESPONSE
         return "match" if any(p.endswith("_match") for p in prompts) else FIXED_RESPONSE
 
     async def complete(self, system_prompt: str, user_input: str) -> str:

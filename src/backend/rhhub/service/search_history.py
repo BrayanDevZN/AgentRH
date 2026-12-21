@@ -33,6 +33,12 @@ class SearchHistory:
             raise ex.NotFound("Busca não encontrada.")
         return search
 
+    async def delete(self, user_id: int, type_: SearchType, search_id: int) -> None:
+        """Apaga a busca (e os itens dela). Só a própria pessoa: busca de outro usuário é "não encontrada"."""
+        search = await self.get(user_id, type_, search_id)
+        await self.searches.delete_by_id(search.id)
+        log.info("Busca %s apagada pelo usuário %s", search_id, user_id)
+
     async def items(self, search: Search) -> list:
         return await self.items_of[search.type].find_by_search(search.id)
 

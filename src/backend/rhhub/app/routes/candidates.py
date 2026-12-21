@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 
 import exceptions as ex
 from service.candidate_search import Batch
@@ -30,14 +30,16 @@ def _event(event) -> dict:
 
 
 @router.get("/search")
-async def search(actor: Actor, c: Container, vacancyId: str | None = None, refresh: bool = False):
+async def search(actor: Actor, c: Container, vacancyId: str | None = None, refresh: bool = False,
+                 considerations: str | None = None):
     """Os currículos salvos que a IA aprovou para a vaga (precisa da permissão `resumes` na empresa dela). Responde em
-    NDJSON: `progress`, `results` (os aprovados de cada lote) e, no fim, `done`."""
+    NDJSON: `progress`, `results` (os aprovados de cada lote) e, no fim, `done`.
+    `considerations` é opcional: o que quem busca prefere nos currículos (a IA leva em conta)."""
     if vacancyId is None:
         raise ex.Invalid("Escolha a vaga.")
     vacancy_id = parse_id(vacancyId, "Vaga")
     await c.execution.wait(VACANCY, vacancy_id)
-    prepared = await c.candidate_search.prepare(actor, vacancy_id, refresh)
+    prepared = await c.candidate_search.prepare(actor, vacancy_id, refresh, considerations)
 
     async def events():
         async for event in c.candidate_search.stream(actor, prepared):
@@ -52,6 +54,12 @@ async def searches(actor: Actor, c: Container):
     return [{"id": s.id, "source_id": vacancy.id, "title": vacancy.name, "company_id": vacancy.company_id,
              "count": count, "updated_at": iso(s.updated_at or s.created_at)}
             for s, vacancy, count in await c.candidate_search.saved_searches(actor)]
+
+
+@router.delete("/searches/{id}", status_code=204)
+async def delete_search(id: str, actor: Actor, c: Container):
+    await c.candidate_search.delete_search(actor, parse_id(id, "Busca"))
+    return Response(status_code=204)
 
 
 @router.get("/searches/{id}")

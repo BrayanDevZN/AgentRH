@@ -485,6 +485,11 @@ export const api = {
       return call<SavedSearch[]>("/recommendations/searches")
     },
 
+    // DELETE /recommendations/searches/{id}
+    deleteSearch(id: number): Promise<void> {
+      return call(`/recommendations/searches/${id}`, "DELETE")
+    },
+
     async saved(id: number): Promise<Recommended[]> {
       return (await call<{ vacancies: Recommended[] }>(`/recommendations/searches/${id}`)).vacancies
     },
@@ -492,12 +497,24 @@ export const api = {
 
   candidates: {
     // GET /candidates/search?vacancyId=: stream com os currículos salvos que a IA aprovou para a vaga, em lotes
-    async search(vacancyId: number, refresh: boolean, onEvent: (event: CandidateEvent) => void, signal?: AbortSignal): Promise<void> {
-      await readStream(await request(`/candidates/search?vacancyId=${vacancyId}&refresh=${refresh}`, { signal }), onEvent)
+    async search(
+      vacancyId: number,
+      refresh: boolean,
+      onEvent: (event: CandidateEvent) => void,
+      signal?: AbortSignal,
+      considerations?: string,
+    ): Promise<void> {
+      const preferences = considerations?.trim() ? `&considerations=${encodeURIComponent(considerations.trim())}` : ""
+      await readStream(await request(`/candidates/search?vacancyId=${vacancyId}&refresh=${refresh}${preferences}`, { signal }), onEvent)
     },
 
     searches(): Promise<SavedSearch[]> {
       return call<SavedSearch[]>("/candidates/searches")
+    },
+
+    // DELETE /candidates/searches/{id}
+    deleteSearch(id: number): Promise<void> {
+      return call(`/candidates/searches/${id}`, "DELETE")
     },
 
     async saved(id: number): Promise<Candidate[]> {

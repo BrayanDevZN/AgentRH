@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Form
+from fastapi import APIRouter, Response, Form
 
 from service.execution import VACANCY
 from service.match import Existing, Progress
@@ -56,6 +56,12 @@ async def searches(actor: Actor, c: Container):
     return [{"id": s.id, "source_id": resume.id, "title": resume.title, "count": count,
              "updated_at": iso(s.updated_at or s.created_at)}
             for s, resume, count in await c.recommendation_service.saved_searches(actor)]
+
+
+@router.delete("/searches/{id}", status_code=204)
+async def delete_search(id: str, actor: Actor, c: Container):
+    await c.recommendation_service.delete_search(actor, parse_id(id, "Busca"))
+    return Response(status_code=204)
 
 
 @router.get("/searches/{id}")

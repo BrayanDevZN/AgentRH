@@ -179,6 +179,9 @@ class RecommendationService:
                 found.append((search, resume, len(await self.history.items(search))))
         return found
 
+    async def delete_search(self, actor: User, search_id: int) -> None:
+        await self.history.delete(actor.id, SearchType.VACANCY, search_id)
+
     async def saved_search(self, actor: User, search_id: int) -> list[Recommendation]:
         """As vagas guardadas numa busca, sem as apagadas ou encerradas."""
         search = await self.history.get(actor.id, SearchType.VACANCY, search_id)

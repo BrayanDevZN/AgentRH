@@ -95,6 +95,16 @@ export default function RecommendationsPage() {
     void loadHistory()
   }, [])
 
+  async function deleteSearch(item: SavedSearch) {
+    try {
+      await api.recommendations.deleteSearch(item.id)
+      toast.add({ title: "Busca excluída", type: "success" })
+      await loadHistory()
+    } catch (error) {
+      toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
+    }
+  }
+
   const viewResume = (id: number) => window.open(`/api/saved-resumes/${id}/file?inline=true`, "_blank", "noopener")
 
   async function openSearch(item: SavedSearch) {
@@ -225,6 +235,7 @@ export default function RecommendationsPage() {
           noun="vaga"
           viewLabel="Ver currículo"
           onOpen={openSearch}
+          onDelete={deleteSearch}
           onView={(s) => viewResume(s.source_id)}
           onNew={() => {
             reset()
