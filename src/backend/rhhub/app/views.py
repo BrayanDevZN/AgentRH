@@ -27,13 +27,23 @@ def user_view(u: User, has_photo: bool | None = None) -> dict:
                    "created_at": iso(u.created_at)})
 
 
+def location_view(item) -> dict | None:
+    if item is None:
+        return None
+    return _clean({"state": item.state, "city": item.city, "label": f"{item.city}, {item.state}",
+                   "neighborhood": item.neighborhood, "street": item.street, "number": item.number,
+                   "zip_code": item.zip_code, "complement": item.complement})
+
+
 def vacancy_view(view, admin: bool) -> dict:
-    """`view` é um VacancyView. created_by e applicants só para quem gerencia a vaga."""
+    """`view` é um VacancyView. created_by, applicants e preferences só para quem gerencia a vaga."""
     v = view.vacancy
     return _clean({"id": v.id, "name": v.name, "description": v.description, "requirements": v.requirements,
                    "responsibilities": v.responsibilities, "has_photo": view.has_photo, "company_id": v.company_id,
                    "company_name": view.company_name, "stages": list(view.stages), "expires_at": iso(v.expires_at),
                    "applicants": view.applicants if admin else None, "created_by": v.created_by if admin else None,
+                   "preferences": v.preferences if admin else None, "niche": v.niche or view.company_niche,
+                   "work_model": v.work_model.value if v.work_model else None, "location": location_view(view.location),
                    "created_at": iso(v.created_at)})
 
 

@@ -47,3 +47,9 @@ class ExecutionType(str, Enum):
     INSERT = "insert"
     UPDATE = "update"
     DELETE = "delete"
+
+
+class WorkModel(str, Enum):
+    ONSITE = "presencial"
+    HYBRID = "hibrido"
+    REMOTE = "remoto"

@@ -3,6 +3,7 @@
 import re
 
 import exceptions as ex
+from repository.database.models import WorkModel
 from repository.database.models import Gender
 
 EMAIL_SUFFIX = "@gmail.com"
@@ -102,6 +103,19 @@ def optional_text(raw: str | None, label: str) -> str | None:
     return value
 
 
+CANDIDATE_PREFERENCES_MAX = 1000
+
+
+def candidate_preferences(raw: str | None) -> str | None:
+    """O que a pessoa prefere numa vaga (opcional): vazio vira None."""
+    if raw is None or not raw.strip():
+        return None
+    value = raw.strip()
+    if len(value) > CANDIDATE_PREFERENCES_MAX:
+        raise ex.Invalid(f"As preferências podem ter no máximo {CANDIDATE_PREFERENCES_MAX} caracteres.")
+    return value
+
+
 def vacancy_description(raw: str | None) -> str:
     if raw is None or not raw.strip():
         raise ex.Invalid("Informe a descrição da vaga.")
@@ -190,6 +204,53 @@ def instagram(raw: str | None) -> str | None:
     if not re.fullmatch(r"[A-Za-z0-9._]{1,30}", handle):
         raise ex.Invalid("Instagram inválido. Use @perfil ou o link do perfil.")
     return handle
+
+
+def vacancy_niche(raw: str | None) -> str | None:
+    """Opcional: vazio vira None (vale o nicho da empresa)."""
+    if raw is None or not raw.strip():
+        return None
+    value = " ".join(raw.split())
+    if len(value) > NICHE_MAX:
+        raise ex.Invalid(f"O nicho pode ter no máximo {NICHE_MAX} caracteres.")
+    return value
+
+
+def work_model(raw: str | None) -> WorkModel | None:
+    """presencial, hibrido ou remoto; vazio vira None (vagas antigas, sem essa informação)."""
+    if raw is None or not raw.strip():
+        return None
+    value = raw.strip().lower().replace("í", "i")
+    try:
+        return WorkModel(value)
+    except ValueError:
+        raise ex.Invalid("Escolha o modelo de trabalho: presencial, híbrido ou remoto.") from None
+
+
+def require_place(model: WorkModel | None, has_place: bool) -> None:
+    """Vaga presencial ou híbrida precisa de local (estado e cidade)."""
+    if not has_place and model in (WorkModel.ONSITE, WorkModel.HYBRID):
+        raise ex.Invalid("Informe o local da vaga: ela não é remota.")
+
+
+def address_part(raw: str | None, label: str, maximum: int) -> str | None:
+    """Parte opcional do endereço (rua, bairro, número, complemento): vazio vira None."""
+    if raw is None or not str(raw).strip():
+        return None
+    value = " ".join(str(raw).split())
+    if len(value) > maximum:
+        raise ex.Invalid(f"{label} pode ter no máximo {maximum} caracteres.")
+    return value
+
+
+def zip_code(raw: str | None) -> str | None:
+    """CEP opcional: 8 dígitos, guardado como 12345-678."""
+    if raw is None or not str(raw).strip():
+        return None
+    digits = "".join(ch for ch in str(raw) if ch.isdigit())
+    if len(digits) != 8:
+        raise ex.Invalid("O CEP precisa ter 8 dígitos.")
+    return f"{digits[:5]}-{digits[5:]}"
 
 
 def location(raw: str | None) -> str | None:

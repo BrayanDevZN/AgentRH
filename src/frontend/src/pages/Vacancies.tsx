@@ -10,9 +10,13 @@ import {
   SearchIcon,
   Trash2Icon,
   UploadIcon,
+  MapPinIcon,
+  TagIcon,
   UsersIcon,
 } from "lucide-react"
 import { cn } from "cn"
+import { CityPicker } from "@/components/CityPicker"
+import { EMPTY_PLACE, LocationFilters, placeActive, plain, type PlaceFilter } from "@/components/LocationFilters"
 import { PageHeader } from "@/components/PageHeader"
 import { SavedResumeForm } from "@/components/SavedResumeForm"
 import { StageEditor } from "@/components/StageEditor"
@@ -57,7 +61,7 @@ import { toast } from "@/components/ui/toast"
 import { api, errorMessage } from "@/lib/api"
 import { useCurrentUser } from "@/lib/auth"
 import { endOfDayIso, formatDate, isExpired, toDateInput } from "@/lib/format"
-import { DEFAULT_STAGES, type Company, type Resume, type SavedResume, type Vacancy } from "@/lib/types"
+import { DEFAULT_STAGES, STATES, WORK_MODEL_LABEL, type City, type Company, type Resume, type SavedResume, type Vacancy, type WorkModel } from "@/lib/types"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useQuery } from "@/lib/use-query"
 
@@ -102,11 +106,38 @@ function FormattedText({ text }: { text: string }) {
 }
 
 /** Prazo da vaga e, para o admin, quantos candidatos ela já tem. */
+/** Os filtros de local da tela: estado e cidade exatos; bairro e rua por trecho; CEP por início. */
+function matchesPlace(v: Vacancy, f: PlaceFilter): boolean {
+  if (!placeActive(f)) return true
+  const l = v.location
+  if (!l) return false
+  return (
+    (!f.uf || l.state === f.uf) &&
+    (!f.city || l.city === f.city.name) &&
+    (!f.neighborhood.trim() || plain(l.neighborhood).includes(plain(f.neighborhood))) &&
+    (!f.street.trim() || plain(l.street).includes(plain(f.street))) &&
+    (!f.zip.trim() || (l.zip_code ?? "").replace(/\D/g, "").startsWith(f.zip.replace(/\D/g, "")))
+  )
+}
+
 function VacancyMeta({ vacancy, isAdmin }: { vacancy: Vacancy; isAdmin: boolean }) {
   const expired = isExpired(vacancy)
-  if (!vacancy.expires_at && !(isAdmin && vacancy.applicants !== undefined)) return null
+  const hasInfo = vacancy.niche || vacancy.work_model || vacancy.location
+  if (!hasInfo && !vacancy.expires_at && !(isAdmin && vacancy.applicants !== undefined)) return null
   return (
     <div className="flex flex-wrap gap-1.5">
+      {vacancy.niche && (
+        <Badge variant="outline">
+          <TagIcon data-icon="inline-start" />
+          {vacancy.niche}
+        </Badge>
+      )}
+      {(vacancy.work_model || vacancy.location) && (
+        <Badge variant="outline">
+          <MapPinIcon data-icon="inline-start" />
+          {[vacancy.work_model && WORK_MODEL_LABEL[vacancy.work_model], vacancy.location?.label].filter(Boolean).join(" · ")}
+        </Badge>
+      )}
       {vacancy.expires_at && (
         <Badge variant={expired ? "destructive" : "outline"}>
           <CalendarIcon data-icon="inline-start" />
@@ -309,6 +340,16 @@ function VacancyFormDialog({
   const [description, setDescription] = useState("")
   const [requirements, setRequirements] = useState("")
   const [responsibilities, setResponsibilities] = useState("")
+  const [preferences, setPreferences] = useState("")
+  const [niche, setNiche] = useState("")
+  const [workModel, setWorkModel] = useState<WorkModel | "">("presencial")
+  const [uf, setUf] = useState("")
+  const [place, setPlace] = useState<City | null>(null)
+  const [neighborhood, setNeighborhood] = useState("")
+  const [street, setStreet] = useState("")
+  const [streetNumber, setStreetNumber] = useState("")
+  const [zip, setZip] = useState("")
+  const [complement, setComplement] = useState("")
   const [stages, setStages] = useState<string[]>(DEFAULT_STAGES)
   const [expires, setExpires] = useState("")
   const [file, setFile] = useState<File | null>(null)
@@ -325,10 +366,37 @@ function VacancyFormDialog({
       setDescription(vacancy?.description ?? "")
       setRequirements(vacancy?.requirements ?? "")
       setResponsibilities(vacancy?.responsibilities ?? "")
+      setPreferences(vacancy?.preferences ?? "")
+      setNiche(vacancy?.niche ?? "")
+      setWorkModel(vacancy ? (vacancy.work_model ?? "") : "presencial")
+      const saved = vacancy?.location
+      setUf(saved?.state ?? "")
+      setPlace(saved ? { id: 0, name: saved.city, state: saved.state, label: saved.label } : null)
+      setNeighborhood(saved?.neighborhood ?? "")
+      setStreet(saved?.street ?? "")
+      setStreetNumber(saved?.number ?? "")
+      setZip(saved?.zip_code ?? "")
+      setComplement(saved?.complement ?? "")
       setStages(vacancy?.stages ?? DEFAULT_STAGES)
       setExpires(toDateInput(vacancy?.expires_at))
       setFile(null)
       setRemoved(false)
+    }
+  }
+
+  // CEP completo: confere no ViaCEP e preenche estado, cidade, rua e bairro (o que já estiver escrito é trocado).
+  async function handleZip(value: string) {
+    setZip(value)
+    if (value.replace(/\D/g, "").length !== 8) return
+    try {
+      const found = await api.locations.zip(value)
+      setZip(found.zip_code)
+      setUf(found.state)
+      setPlace({ id: found.ibge_id ?? 0, name: found.city, state: found.state, label: `${found.city}, ${found.state}` })
+      if (found.street) setStreet(found.street)
+      if (found.neighborhood) setNeighborhood(found.neighborhood)
+    } catch (error) {
+      toast.add({ title: "CEP", description: errorMessage(error), type: "error" })
     }
   }
 
@@ -339,7 +407,15 @@ function VacancyFormDialog({
       // O prazo só vai quando mudou (editar uma vaga vencida sem mexer na data não pode falhar): vazio remove.
       const original = toDateInput(vacancy?.expires_at)
       const expiresAt = expires === original ? undefined : expires ? endOfDayIso(expires) : ""
-      const data = { name, description, requirements, responsibilities, stages, expiresAt } // vazio em requisitos/responsabilidades apaga
+      const location =
+        workModel !== "remoto" && uf && place
+          ? { state: place.state, city: place.name, neighborhood, street, number: streetNumber, zipCode: zip, complement }
+          : undefined // remota: o servidor remove o local que existia
+      const data = { name, description, requirements, responsibilities, preferences, niche, workModel, location, stages, expiresAt } // vazio em requisitos/responsabilidades/preferências apaga
+      if ((workModel === "presencial" || workModel === "hibrido") && !(uf && place)) {
+        toast.add({ title: "Informe o estado e a cidade", description: "Vagas presenciais ou híbridas precisam dos dois (escolha a cidade na lista).", type: "error" })
+        return
+      }
       if (!vacancy && companyId === null) {
         toast.add({ title: "Escolha a empresa", description: "Toda vaga pertence a uma empresa.", type: "error" })
         return
@@ -406,6 +482,95 @@ function VacancyFormDialog({
               <FieldLabel htmlFor="vacancy-name">Nome *</FieldLabel>
               <Input id="vacancy-name" required value={name} onChange={(e) => setName(e.target.value)} />
             </Field>
+            <Field>
+              <FieldLabel htmlFor="vacancy-niche">Nicho (opcional)</FieldLabel>
+              <Input
+                id="vacancy-niche"
+                maxLength={80}
+                placeholder={companies.find((c) => c.id === (vacancy?.company_id ?? companyId))?.niche ?? "Ex.: Tecnologia"}
+                value={niche}
+                onChange={(e) => setNiche(e.target.value)}
+              />
+              <FieldDescription>Vazio: vale o nicho da empresa.</FieldDescription>
+            </Field>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="vacancy-work-model">Modelo de trabalho *</FieldLabel>
+                <Select
+                  items={(Object.keys(WORK_MODEL_LABEL) as WorkModel[]).map((value) => ({ value, label: WORK_MODEL_LABEL[value] }))}
+                  value={workModel || null}
+                  onValueChange={(value) => setWorkModel((value as WorkModel | null) ?? "")}
+                >
+                  <SelectTrigger id="vacancy-work-model" className="w-full">
+                    <SelectValue placeholder="Selecione" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {(Object.keys(WORK_MODEL_LABEL) as WorkModel[]).map((value) => (
+                        <SelectItem key={value} value={value}>{WORK_MODEL_LABEL[value]}</SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+            </div>
+            {workModel !== "remoto" && (
+              <div className="grid gap-4 sm:grid-cols-6">
+                <Field className="sm:col-span-2">
+                  <FieldLabel htmlFor="vacancy-state">Estado *</FieldLabel>
+                  <Select
+                    items={STATES.map((s) => ({ value: s, label: s }))}
+                    value={uf || null}
+                    onValueChange={(value) => {
+                      setUf(value ?? "")
+                      if (place && place.state !== value) setPlace(null)
+                    }}
+                  >
+                    <SelectTrigger id="vacancy-state" className="w-full">
+                      <SelectValue placeholder="UF" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {STATES.map((s) => (
+                          <SelectItem key={s} value={s}>{s}</SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field className="sm:col-span-4">
+                  <FieldLabel htmlFor="vacancy-city">Cidade *</FieldLabel>
+                  <CityPicker
+                    id="vacancy-city"
+                    state={uf}
+                    disabled={!uf}
+                    placeholder={uf ? "Digite e escolha a cidade" : "Escolha o estado primeiro"}
+                    value={place}
+                    onChange={setPlace}
+                  />
+                </Field>
+                <Field className="sm:col-span-2">
+                  <FieldLabel htmlFor="vacancy-zip">CEP</FieldLabel>
+                  <Input id="vacancy-zip" inputMode="numeric" maxLength={9} placeholder="00000-000" value={zip} onChange={(e) => void handleZip(e.target.value)} />
+                </Field>
+                <Field className="sm:col-span-3">
+                  <FieldLabel htmlFor="vacancy-street">Rua</FieldLabel>
+                  <Input id="vacancy-street" maxLength={160} value={street} onChange={(e) => setStreet(e.target.value)} />
+                </Field>
+                <Field className="sm:col-span-1">
+                  <FieldLabel htmlFor="vacancy-number">Nº</FieldLabel>
+                  <Input id="vacancy-number" maxLength={20} value={streetNumber} onChange={(e) => setStreetNumber(e.target.value)} />
+                </Field>
+                <Field className="sm:col-span-3">
+                  <FieldLabel htmlFor="vacancy-neighborhood">Bairro</FieldLabel>
+                  <Input id="vacancy-neighborhood" maxLength={120} value={neighborhood} onChange={(e) => setNeighborhood(e.target.value)} />
+                </Field>
+                <Field className="sm:col-span-3">
+                  <FieldLabel htmlFor="vacancy-complement">Complemento</FieldLabel>
+                  <Input id="vacancy-complement" maxLength={120} value={complement} onChange={(e) => setComplement(e.target.value)} />
+                </Field>
+              </div>
+            )}
             <PhotoPicker
               vacancy={vacancy}
               version={version}
@@ -444,6 +609,18 @@ function VacancyFormDialog({
                 onChange={(e) => setResponsibilities(e.target.value)}
               />
               <FieldDescription>Uma por linha: o que a pessoa vai fazer no dia a dia.</FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="vacancy-preferences">Preferências da vaga (opcional)</FieldLabel>
+              <Textarea
+                id="vacancy-preferences"
+                rows={3}
+                value={preferences}
+                onChange={(e) => setPreferences(e.target.value)}
+              />
+              <FieldDescription>
+                O que você prefere ver nos currículos. Só a equipe da empresa vê este campo; a IA leva em conta ao analisar as candidaturas, sem mostrá-lo aos candidatos.
+              </FieldDescription>
             </Field>
             <Field>
               <FieldLabel htmlFor="vacancy-expires">Expiração (opcional)</FieldLabel>
@@ -606,6 +783,10 @@ export default function Vacancies() {
   const user = useCurrentUser()
   const isAdmin = user.role === "admin"
   const [search, setSearch] = useState("")
+  const [nicheFilter, setNicheFilter] = useState("")
+  const [modelFilter, setModelFilter] = useState<WorkModel | null>(null)
+  const [placeFilter, setPlaceFilter] = useState<PlaceFilter>(EMPTY_PLACE)
+  const [filtersKey, setFiltersKey] = useState(0) // remonta o campo de cidade ao limpar os filtros
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<Vacancy | null>(null)
   const [applying, setApplying] = useState<Vacancy | null>(null)
@@ -631,12 +812,17 @@ export default function Vacancies() {
 
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase()
+    const niche = nicheFilter.trim().toLowerCase()
     return (data?.vacancies ?? []).filter(
       (v) =>
-        !term ||
-        [v.name, v.description, v.requirements, v.responsibilities].some((text) => text?.toLowerCase().includes(term)),
+        (!term ||
+          [v.name, v.description, v.requirements, v.responsibilities].some((text) => text?.toLowerCase().includes(term))) &&
+        (!niche || v.niche?.toLowerCase().includes(niche)) &&
+        (!modelFilter || v.work_model === modelFilter) &&
+        matchesPlace(v, placeFilter),
     )
-  }, [data, search])
+  }, [data, search, nicheFilter, modelFilter, placeFilter])
+  const filtering = Boolean(search.trim() || nicheFilter.trim() || modelFilter || placeActive(placeFilter))
 
   const myResume = (vacancyId: number) => data?.resumes.find((r) => r.vacancy_id === vacancyId)
 
@@ -683,12 +869,47 @@ export default function Vacancies() {
         }
       />
 
-      <InputGroup className="max-w-sm">
-        <InputGroupInput placeholder="Buscar vagas" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <InputGroupAddon>
-          <SearchIcon />
-        </InputGroupAddon>
-      </InputGroup>
+      <div className="flex flex-wrap items-center gap-2">
+        <InputGroup className="w-full sm:max-w-xs">
+          <InputGroupInput placeholder="Buscar vagas" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <InputGroupAddon>
+            <SearchIcon />
+          </InputGroupAddon>
+        </InputGroup>
+        <Input className="w-full sm:w-40" placeholder="Nicho" aria-label="Filtrar por nicho" value={nicheFilter} onChange={(e) => setNicheFilter(e.target.value)} />
+        <Select
+          items={[{ value: "", label: "Qualquer modelo" }, ...(Object.keys(WORK_MODEL_LABEL) as WorkModel[]).map((value) => ({ value, label: WORK_MODEL_LABEL[value] }))]}
+          value={modelFilter ?? ""}
+          onValueChange={(value) => setModelFilter(value ? (value as WorkModel) : null)}
+        >
+          <SelectTrigger className="w-full sm:w-44" aria-label="Filtrar por modelo de trabalho">
+            <SelectValue placeholder="Qualquer modelo" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              <SelectItem value="">Qualquer modelo</SelectItem>
+              {(Object.keys(WORK_MODEL_LABEL) as WorkModel[]).map((value) => (
+                <SelectItem key={value} value={value}>{WORK_MODEL_LABEL[value]}</SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+        <LocationFilters value={placeFilter} onChange={setPlaceFilter} resetKey={filtersKey} />
+        {filtering && (
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setSearch("")
+              setNicheFilter("")
+              setModelFilter(null)
+              setPlaceFilter(EMPTY_PLACE)
+              setFiltersKey((k) => k + 1)
+            }}
+          >
+            Limpar filtros
+          </Button>
+        )}
+      </div>
 
       {!data ? (
         <div className="mt-2 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
@@ -704,7 +925,7 @@ export default function Vacancies() {
             </EmptyMedia>
             <EmptyTitle>Nenhuma vaga encontrada</EmptyTitle>
             <EmptyDescription>
-              {search ? "Tente outro termo de busca." : "Ainda não há vagas publicadas."}
+              {filtering ? "Tente outros filtros ou termos de busca." : "Ainda não há vagas publicadas."}
             </EmptyDescription>
           </EmptyHeader>
         </Empty>

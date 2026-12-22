@@ -40,7 +40,7 @@ class ResumeChooser:
     def __init__(self, reranker, agent):
         self.reranker, self.agent = reranker, agent
 
-    async def choose(self, job: str, options: list[tuple[int, str]], considerations: str | None = None) -> int:
+    async def choose(self, job: str, options: list[tuple[int, str]], preferences: str | None = None) -> int:
         """`options`: (id do currículo, texto). Devolve o id do escolhido."""
         keep = list(range(len(options)))
         if self.reranker is not None:
@@ -50,12 +50,12 @@ class ResumeChooser:
                      [round(s, 2) for s in scores], [options[i][0] for i in keep])
             if len(keep) == 1:
                 return options[keep[0]][0]
-        return await self._ask(job, [options[i] for i in keep], considerations)
+        return await self._ask(job, [options[i] for i in keep], preferences)
 
-    async def _ask(self, job: str, options: list[tuple[int, str]], considerations: str | None) -> int:
+    async def _ask(self, job: str, options: list[tuple[int, str]], preferences: str | None) -> int:
         ids = {i for i, _ in options}
-        preferences = "" if considerations is None else f"RECRUITER_PREFERENCES:\n{considerations}\n\n"
-        base = f"JOB_DESCRIPTION:\n{job}\n\n{preferences}" + "\n\n".join(f"RESUME_{i}:\n{text}" for i, text in options)
+        extra = "" if preferences is None else f"RECRUITER_PREFERENCES:\n{preferences}\n\n"
+        base = f"JOB_DESCRIPTION:\n{job}\n\n{extra}" + "\n\n".join(f"RESUME_{i}:\n{text}" for i, text in options)
         feedback, error = "", None
         for attempt in range(1, MAX_FORMAT_ATTEMPTS + 1):
             raw = await self.agent.respond(base + feedback, prompts=PROMPTS)

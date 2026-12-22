@@ -7,6 +7,8 @@ A lista de aprovadas fica 60 s no cache, e só é gravada quando a busca termina
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
@@ -14,8 +16,11 @@ import exceptions as ex
 from logs import log as _log
 from repository.database.models import ExecutionType, SearchType, User, Vacancy
 
+from utils.locations import state as locations_state
+
 from .analyze import MAX_RESUME_CHARS
 from .execution import RESUME
+from . import rules
 from .match import CACHE_TTL, Evaluated, Existing, Progress, ask_match, evaluate_in_batches
 
 log = _log.getChild("service.recommendation")
@@ -65,6 +70,8 @@ class Search:
     resume_text: str = ""
     cached: bool = False
     existing_id: int | None = None  # busca já salva para esse currículo
+    filters: dict | None = None  # nicho, modelo de trabalho e local usados na busca
+    preferences: str | None = None  # o que a pessoa prefere: a IA considera ao avaliar cada vaga
 
 
 @dataclass(frozen=True)
@@ -82,18 +89,46 @@ class Finished:
     cached: bool
 
 
-def cache_key(user_id: int, saved_resume_id: int) -> str:
-    return f"match:{user_id}:{saved_resume_id}"
+async def clean_filters(cities, niche: str | None, work_model: str | None, state: str | None, city: str | None,
+                        neighborhood: str | None = None, street: str | None = None,
+                        zip_code: str | None = None) -> dict | None:
+    """Filtros opcionais da busca (nicho, modelo, estado, cidade, bairro, rua e CEP). A cidade é conferida no IBGE (e vira o nome oficial, que é o que o Qdrant guarda);
+    só o estado também vale. Tudo vazio: sem filtro."""
+    model = rules.work_model(work_model)
+    found = {"niche": rules.vacancy_niche(niche), "work_model": model.value if model else None,
+             "neighborhood": rules.address_part(neighborhood, "O bairro", 120),
+             "street": rules.address_part(street, "A rua", 160), "zip_code": rules.zip_code(zip_code)}
+    if city and city.strip():
+        place = await cities.validate(f"{city}, {state}" if state and state.strip() else city)
+        found["state"], found["city"] = place.state, place.name
+    elif state and state.strip():
+        found["state"] = locations_state(state)
+    found = {k: v for k, v in found.items() if v}
+    return found or None
 
 
-def match_input(resume_text: str, vacancy: Vacancy) -> str:
-    """O currículo vem primeiro: é igual em todas as chamadas, e o servidor do modelo pode reaproveitar o começo."""
+def cache_key(user_id: int, saved_resume_id: int, filters: dict | None = None,
+              preferences: str | None = None) -> str:
+    """Com filtros ou preferências o resultado é outro: cada combinação tem a sua chave."""
+    key = f"match:{user_id}:{saved_resume_id}"
+    if not filters and not preferences:
+        return key
+    raw = json.dumps({"filters": filters, "preferences": preferences}, sort_keys=True)
+    return f"{key}:{hashlib.sha1(raw.encode()).hexdigest()[:12]}"
+
+
+def match_input(resume_text: str, vacancy: Vacancy, preferences: str | None = None) -> str:
+    """O currículo vem primeiro: é igual em todas as chamadas, e o servidor do modelo pode reaproveitar o começo. As
+    preferências de quem busca (se houver) vão no fim."""
     job = f"JOB_DESCRIPTION:\nTitle: {vacancy.name}\n{vacancy.description}"
     if vacancy.requirements is not None:
         job += f"\n\nREQUIREMENTS:\n{vacancy.requirements}"
     if vacancy.responsibilities is not None:
         job += f"\n\nRESPONSIBILITIES:\n{vacancy.responsibilities}"
-    return f"CANDIDATE_RESUME:\n{resume_text}\n\n{job}"
+    text = f"CANDIDATE_RESUME:\n{resume_text}\n\n{job}"
+    if preferences:
+        text += f"\n\nCANDIDATE_PREFERENCES:\n{preferences}"
+    return text
 
 
 class RecommendationService:
@@ -104,7 +139,8 @@ class RecommendationService:
         self.saved, self.agent, self.cache = saved_resume_aside, agent, cache
         self.history, self.guard = history, guard
 
-    async def prepare(self, actor: User, saved_resume_id: int | None, refresh: bool = False) -> Search:
+    async def prepare(self, actor: User, saved_resume_id: int | None, refresh: bool = False,
+                      filters: dict | None = None, preferences: str | None = None) -> Search:
         """Tudo o que pode falhar com um status HTTP, antes de o stream começar: confere o dono do currículo, olha o
         cache e, sem ele, lê o arquivo e faz a busca por similaridade com reranking."""
         if saved_resume_id is None:
@@ -115,21 +151,23 @@ class RecommendationService:
 
         existing = await self.history.find(actor.id, SearchType.VACANCY, saved_resume_id)
         existing_id = existing.id if existing else None
-        cached = None if refresh else await self.cache.cache_list_get(cache_key(actor.id, saved_resume_id))
+        cached = None if refresh else await self.cache.cache_list_get(cache_key(actor.id, saved_resume_id, filters, preferences))
         if cached is not None:
             log.info("Recomendação para %s: %d vaga(s) do cache", actor.email, len(cached))
-            return Search(saved_resume_id, await self._from_cache(cached), cached=True, existing_id=existing_id)
+            return Search(saved_resume_id, await self._from_cache(cached), cached=True, existing_id=existing_id,
+                          filters=filters, preferences=preferences)
 
         text = await self._read(saved_resume_id)
         # Busca com folga: as encerradas saem depois e ainda sobram vagas para o filtro.
         hits = await self.store.query_many(chunks(text), limit=RESULTS * 2, min_score=MIN_SCORE,
-                                           candidates=CANDIDATES)
+                                           candidates=CANDIDATES, filters=filters)
         by_id = {v.id: v for v in await self.vacancies.find_all()}
         now = self.clock()
         candidates = [(by_id[h["vacancy_id"]], h["score"]) for h in hits
                       if h["vacancy_id"] in by_id and not by_id[h["vacancy_id"]].is_expired(now)][:RESULTS]
         log.info("Recomendação para %s: %d vaga(s) para a IA avaliar", actor.email, len(candidates))
-        return Search(saved_resume_id, candidates, text[:MAX_RESUME_CHARS], existing_id=existing_id)
+        return Search(saved_resume_id, candidates, text[:MAX_RESUME_CHARS], existing_id=existing_id, filters=filters,
+                      preferences=preferences)
 
     async def stream(self, actor: User, search: Search,
                      apply_all: bool = False) -> AsyncIterator[Progress | Batch | Finished]:
@@ -162,7 +200,7 @@ class RecommendationService:
             yield Batch(items, event.done, total)
 
         if not search.cached and not unevaluated:
-            await self.cache.cache_list_set(cache_key(actor.id, search.saved_resume_id),
+            await self.cache.cache_list_set(cache_key(actor.id, search.saved_resume_id, search.filters, search.preferences),
                                             [{"id": r.vacancy.id, "score": r.score} for r in approved], CACHE_TTL)
         if not unevaluated:  # com erro da IA, a busca salva fica como estava
             await self.history.publish(actor.id, SearchType.VACANCY, search.saved_resume_id,
@@ -200,7 +238,7 @@ class RecommendationService:
 
         async def evaluate(candidate) -> bool:
             vacancy = candidate[0]
-            return await ask_match(self.agent, match_input(search.resume_text, vacancy), PROMPTS, f"Vaga {vacancy.id}")
+            return await ask_match(self.agent, match_input(search.resume_text, vacancy, search.preferences), PROMPTS, f"Vaga {vacancy.id}")
 
         async for event in evaluate_in_batches(search.candidates, evaluate):
             yield event

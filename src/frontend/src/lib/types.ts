@@ -20,12 +20,49 @@ export type User = {
   created_at: string
 }
 
+export const STATES = "AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO".split(" ")
+
+/** Cidade do IBGE (autocompletar do local). */
+export type City = { id: number; name: string; state: string; label: string }
+
+export type ZipAddress = {
+  zip_code: string
+  street?: string
+  neighborhood?: string
+  city: string
+  state: string
+  ibge_id?: number
+}
+
+export type VacancyLocation = {
+  state: string
+  city: string
+  label: string
+  neighborhood?: string
+  street?: string
+  number?: string
+  zip_code?: string
+  complement?: string
+}
+
+export type WorkModel = "presencial" | "hibrido" | "remoto"
+
+export const WORK_MODEL_LABEL: Record<WorkModel, string> = {
+  presencial: "Presencial",
+  hibrido: "Híbrido",
+  remoto: "Remoto",
+}
+
 export type Vacancy = {
   id: number
   name: string
   description: string // obrigatória
   requirements?: string // opcional
   responsibilities?: string // opcional
+  preferences?: string // opcional e interna: só quem gerencia a vaga recebe; a IA da triagem lê
+  niche?: string // o da vaga, ou o da empresa quando a vaga não definiu
+  work_model?: WorkModel // vagas antigas não têm
+  location?: VacancyLocation // obrigatório (estado e cidade) quando a vaga não é remota
   has_photo: boolean
   company_id?: number // vagas novas sempre têm empresa; vagas antigas podem não ter
   company_name?: string

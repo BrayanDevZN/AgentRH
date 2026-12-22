@@ -16,14 +16,34 @@ from ..depends import Actor, Container, parse_id, read_upload
 router = APIRouter(prefix="/api/vacancies")
 
 
+class LocationRequest(BaseModel):
+    """Estado e cidade são conferidos no IBGE; o resto é opcional."""
+
+    state: str | None = None
+    city: str | None = None
+    neighborhood: str | None = None
+    street: str | None = None
+    number: str | None = None
+    zipCode: str | None = None
+    complement: str | None = None
+
+
 class VacancyRequest(BaseModel):
     companyId: int | None = None
     name: str | None = None
     description: str | None = None
     requirements: str | None = None
     responsibilities: str | None = None
+    preferences: str | None = None  # interna: só quem gerencia a vaga vê
+    niche: str | None = None  # vazio: vale o nicho da empresa
+    workModel: str | None = None  # presencial, hibrido ou remoto
+    location: LocationRequest | None = None  # obrigatório (estado e cidade) quando não é remota
     stages: list[str] | None = None
     expiresAt: str | None = None
+
+
+def _place(body: VacancyRequest) -> dict | None:
+    return body.location.model_dump() if body.location else None
 
 
 async def _manages(c, actor, vacancy) -> bool:
@@ -53,7 +73,8 @@ async def get_vacancy(id: str, actor: Actor, c: Container):
 async def create(body: VacancyRequest, actor: Actor, c: Container):
     async with c.execution.track(VACANCY, ExecutionType.INSERT) as run:
         created = await c.vacancy_service.create(actor, body.companyId, body.name, body.description,
-                                                 body.requirements, body.responsibilities, body.stages, body.expiresAt)
+                                                 body.requirements, body.responsibilities, body.stages, body.expiresAt,
+                                                 body.preferences, body.niche, body.workModel, _place(body))
         await run.target(created.id)
     return v.vacancy_view(await c.vacancy_service.view(created), True)
 
@@ -63,7 +84,8 @@ async def update(id: str, body: VacancyRequest, actor: Actor, c: Container):
     vacancy_id = parse_id(id)
     async with c.execution.track(VACANCY, ExecutionType.UPDATE, vacancy_id):
         saved = await c.vacancy_service.update(actor, vacancy_id, body.name, body.description, body.requirements,
-                                               body.responsibilities, body.stages, body.expiresAt)
+                                               body.responsibilities, body.stages, body.expiresAt, body.preferences, body.niche,
+                                               body.workModel, _place(body))
     return v.vacancy_view(await c.vacancy_service.view(saved), True)
 
 

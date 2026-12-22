@@ -8,13 +8,15 @@ from datetime import datetime, timezone
 
 import exceptions as ex
 from logs import log as _log
-from repository.database.models import User, Vacancy
+from repository.database.models import Location, User, Vacancy, WorkModel
 
 from . import rules
 from . import stages as stages_mod
 from .company import CompanyAccess
 from .permissions import CompanyPermission
 from .photo import validate_photo
+from utils.locations import normalize
+from utils.locations import state as locations_state
 
 log = _log.getChild("service.vacancy")
 
@@ -28,24 +30,58 @@ class VacancyView:
     company_name: str | None
     has_photo: bool
     applicants: int
+    company_niche: str | None = None
+    location: Location | None = None
 
 
 class VacancyService:
     def __init__(self, vacancy_aside, vacancy_photo_aside, policy, resume_aside, access: CompanyAccess, company_aside,
-                 clock=lambda: datetime.now(timezone.utc), indexing=None):
+                 clock=lambda: datetime.now(timezone.utc), indexing=None, location_aside=None, cities=None,
+                 zip_codes=None):
         self.indexing = indexing  # avisa o Qdrant (em segundo plano) quando a vaga muda
         self.vacancies, self.photos, self.policy, self.resumes = vacancy_aside, vacancy_photo_aside, policy, resume_aside
         self.clock, self.access, self.companies = clock, access, company_aside
+        self.locations, self.cities = location_aside, cities  # local da vaga e a lista de cidades do IBGE
+        self.zip_codes = zip_codes  # ViaCEP
 
-    async def view(self, vacancy: Vacancy) -> VacancyView:
+    async def view(self, vacancy: Vacancy, locations: dict[int, Location] | None = None) -> VacancyView:
+        location = locations.get(vacancy.id) if locations is not None else await self.locations.find_by_vacancy(vacancy.id)
         company = await self.companies.find_by_id(vacancy.company_id) if vacancy.company_id is not None else None
         return VacancyView(vacancy, stages_mod.parse(vacancy.stages), company.name if company else None,
-                           await self.photos.exists(vacancy.id), await self.vacancies.count_applicants(vacancy.id))
+                           await self.photos.exists(vacancy.id), await self.vacancies.count_applicants(vacancy.id),
+                           company.niche if company else None, location)
 
     async def list(self, company_id: int | None = None) -> list[VacancyView]:
         found = (await self.vacancies.find_by_company(company_id) if company_id is not None
                  else await self.vacancies.find_all())
-        return [await self.view(v) for v in found]
+        locations = {item.vacancy_id: item for item in await self.locations.find_all()}
+        return [await self.view(v, locations) for v in found]
+
+    async def _place(self, raw: dict | None) -> Location | None:
+        """O local vindo da tela, já conferido: estado e cidade precisam existir no IBGE. Tudo vazio: sem local."""
+        if not raw or not any(str(value or "").strip() for value in raw.values()):
+            return None
+        if not str(raw.get("city") or "").strip() or not str(raw.get("state") or "").strip():
+            raise ex.Invalid("Informe o estado e a cidade do local.")
+        city = await self.cities.validate(f"{raw['city']}, {locations_state(raw['state'])}")
+        zip_code = rules.zip_code(raw.get("zipCode"))
+        if zip_code is not None:
+            await self._check_zip(zip_code, city)
+        return Location(
+            state=city.state, city=city.name, ibge_id=city.id,
+            neighborhood=rules.address_part(raw.get("neighborhood"), "O bairro", 120),
+            street=rules.address_part(raw.get("street"), "A rua", 160),
+            number=rules.address_part(raw.get("number"), "O número", 20),
+            zip_code=zip_code,
+            complement=rules.address_part(raw.get("complement"), "O complemento", 120))
+
+    async def _check_zip(self, zip_code: str, city) -> None:
+        """O CEP precisa existir no ViaCEP e ser da cidade e do estado informados."""
+        found = await self.zip_codes.lookup(zip_code)
+        if found is None:
+            raise ex.Invalid("CEP não encontrado.")
+        if found.state != city.state or normalize(found.city) != normalize(city.name):
+            raise ex.Invalid(f"O CEP {zip_code} é de {found.city}, {found.state}, e não de {city.label}.")
 
     async def _authorize(self, actor: User, vacancy: Vacancy) -> None:
         """Vaga de empresa: precisa da permissão `vacancies` nela. Vaga antiga, sem empresa: só admin do sistema."""
@@ -65,12 +101,13 @@ class VacancyService:
         return await self.view(await self.find(id_))
 
     async def create(self, actor: User, company_id, name, description, requirements, responsibilities, stages=None,
-                     expires_at=None) -> Vacancy:
+                     expires_at=None, preferences=None, niche=None, work_model=None, location: dict | None = None) -> Vacancy:
         """stages nulo ou vazio: etapas padrão (a Triagem entra sempre). expires_at: ISO-8601 no futuro, ou vazio.
         A vaga precisa de uma empresa; quem ainda não tem, cadastra uma antes."""
         if company_id is None:
             raise ex.Invalid("Escolha a empresa da vaga. Se você ainda não tem uma, cadastre a empresa antes.")
-        if await self.companies.find_by_id(company_id) is None:
+        company = await self.companies.find_by_id(company_id)
+        if company is None:
             raise ex.NotFound("Empresa não encontrada.")
         await self.access.require(actor, company_id, CompanyPermission.VACANCIES,
                                   "Você não pode criar vagas nessa empresa.")
@@ -78,20 +115,34 @@ class VacancyService:
         description = rules.vacancy_description(description)
         requirements = rules.optional_text(requirements, "Os requisitos podem ter")
         responsibilities = rules.optional_text(responsibilities, "As responsabilidades podem ter")
+        preferences = rules.optional_text(preferences, "As preferências podem ter")
+        model = rules.work_model(work_model)
+        place = await self._place(location)
+        rules.require_place(model, place is not None)
+        clean_niche = rules.vacancy_niche(niche) or company.niche
         normalized = stages_mod.normalize(stages)
         expiration = self._parse_expiration(expires_at)
         if await self.vacancies.exists_by_name(clean_name, company_id):
             raise _name_taken()
         saved = await self.vacancies.save(Vacancy(
             name=clean_name, description=description, requirements=requirements, responsibilities=responsibilities,
-            stages=stages_mod.join(normalized), expires_at=expiration, created_by=actor.id, company_id=company_id))
+            preferences=preferences, niche=clean_niche, work_model=model, stages=stages_mod.join(normalized), expires_at=expiration,
+            created_by=actor.id, company_id=company_id))
+        if place is not None:
+            place.vacancy_id = saved.id
+            try:
+                await self.locations.save(place)
+            except Exception:
+                await self.vacancies.delete_by_id(saved.id)  # não deixa vaga presencial sem local
+                raise
         log.info("Vaga criada: %s (id=%s) por %s", saved.name, saved.id, actor.email)
         self._index(saved.id)
         return saved
 
     async def update(self, actor: User, id_: int, name=None, description=None, requirements=None,
-                     responsibilities=None, stages=None, expires_at=None) -> Vacancy:
-        """Campos nulos ficam como estão. Texto vazio em requisitos/responsabilidades apaga o campo. Etapa com
+                     responsibilities=None, stages=None, expires_at=None, preferences=None, niche=None,
+                     work_model=None, location: dict | None = None) -> Vacancy:
+        """Campos nulos ficam como estão. Texto vazio em requisitos/responsabilidades/preferências apaga o campo. Etapa com
         candidatos não pode sair da vaga. expires_at nulo mantém o prazo; texto vazio remove."""
         new_name = None if name is None else rules.vacancy_name(name)
         new_description = None if description is None else rules.vacancy_description(description)
@@ -110,10 +161,25 @@ class VacancyService:
             current.requirements = rules.optional_text(requirements, "Os requisitos podem ter")
         if responsibilities is not None:
             current.responsibilities = rules.optional_text(responsibilities, "As responsabilidades podem ter")
+        if preferences is not None:
+            current.preferences = rules.optional_text(preferences, "As preferências podem ter")
+        if niche is not None:
+            current.niche = rules.vacancy_niche(niche)
+        if work_model is not None:
+            current.work_model = rules.work_model(work_model)
+        place = await self._place(location)
+        existing = await self.locations.find_by_vacancy(id_)
+        became_remote = place is None and work_model is not None and current.work_model == WorkModel.REMOTE
+        rules.require_place(current.work_model, place is not None or (existing is not None and not became_remote))
         if new_stages is not None:
             await self._stages_in_use(id_, new_stages)
             current.stages = stages_mod.join(new_stages)
         saved = await self.vacancies.save(current)
+        if place is not None:
+            place.vacancy_id = id_
+            await self.locations.save(place)
+        elif became_remote and existing is not None:  # vaga remota não guarda endereço
+            await self.locations.delete_by_vacancy(id_)
         log.info("Vaga %s atualizada por %s", saved.id, actor.email)
         self._index(saved.id)
         return saved

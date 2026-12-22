@@ -56,7 +56,7 @@ class QdrantConnection:
             log.error("Falha no Qdrant ao %s: %r", what, e)
             raise ex.ServiceUnavailable("Qdrant indisponível") from e
 
-    async def client_for(self, collection: str, id_field: str):
+    async def client_for(self, collection: str, id_field: str, indexes: dict | None = None):
         """O cliente (aberto uma vez), com a collection garantida."""
         async with self._lock:
             if self._client is None:
@@ -64,11 +64,11 @@ class QdrantConnection:
                 self._client = await self._open()
                 log.info("Qdrant aberto: %s", self.description)
             if collection not in self._ensured:
-                await self._ensure_collection(self._client, collection, id_field)
+                await self._ensure_collection(self._client, collection, id_field, indexes or {})
                 self._ensured.add(collection)
             return self._client
 
-    async def _ensure_collection(self, client, collection: str, id_field: str) -> None:
+    async def _ensure_collection(self, client, collection: str, id_field: str, indexes: dict) -> None:
         from qdrant_client.models import Distance, PayloadSchemaType, VectorParams
 
         size = self.embedder.dimension
@@ -90,10 +90,12 @@ class QdrantConnection:
                 raise ex.ConfigurationError(
                     f"A collection {collection} tem vetores de {existing} dimensões e o modelo "
                     f"{self.embedder.model_name} gera {size}. Use outra collection.")
-        try:
-            await client.create_payload_index(collection, id_field, PayloadSchemaType.INTEGER)
-        except Exception:  # noqa: BLE001 - já existe (o modo local ignora índices)
-            log.debug("Índice de %s.%s já existe ou não é suportado", collection, id_field)
+        fields = {id_field: PayloadSchemaType.INTEGER, **{k: getattr(PayloadSchemaType, v) for k, v in indexes.items()}}
+        for field, schema in fields.items():
+            try:
+                await client.create_payload_index(collection, field, schema)
+            except Exception:  # noqa: BLE001 - já existe (o modo local ignora índices)
+                log.debug("Índice de %s.%s já existe ou não é suportado", collection, field)
 
     async def test(self) -> None:
         """Abre o Qdrant e lista as collections. Levanta ServiceUnavailable se não responde."""

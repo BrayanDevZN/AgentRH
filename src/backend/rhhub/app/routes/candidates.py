@@ -30,16 +30,15 @@ def _event(event) -> dict:
 
 
 @router.get("/search")
-async def search(actor: Actor, c: Container, vacancyId: str | None = None, refresh: bool = False,
-                 considerations: str | None = None):
+async def search(actor: Actor, c: Container, vacancyId: str | None = None, refresh: bool = False):
     """Os currículos salvos que a IA aprovou para a vaga (precisa da permissão `resumes` na empresa dela). Responde em
     NDJSON: `progress`, `results` (os aprovados de cada lote) e, no fim, `done`.
-    `considerations` é opcional: o que quem busca prefere nos currículos (a IA leva em conta)."""
+    A IA também leva em conta as preferências da vaga, quando ela tem."""
     if vacancyId is None:
         raise ex.Invalid("Escolha a vaga.")
     vacancy_id = parse_id(vacancyId, "Vaga")
     await c.execution.wait(VACANCY, vacancy_id)
-    prepared = await c.candidate_search.prepare(actor, vacancy_id, refresh, considerations)
+    prepared = await c.candidate_search.prepare(actor, vacancy_id, refresh)
 
     async def events():
         async for event in c.candidate_search.stream(actor, prepared):

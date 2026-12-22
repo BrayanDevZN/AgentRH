@@ -21,6 +21,7 @@ from .execution import ExecutionOperations
 from .exec_company import ExecCompanyOperations
 from .exec_resume import ExecResumeOperations
 from .exec_vacancy import ExecVacancyOperations
+from .location import LocationOperations
 from .notification import NotificationOperations
 from .resume import ResumeOperations
 from .saved_resume import SavedResumeOperations
@@ -46,6 +47,7 @@ class OperationsManager:
         self.company_invitation_operations = CompanyInvitationOperations(sessions)
         self.vacancy_operations = VacancyOperations(sessions)
         self.vacancy_photo_operations = VacancyPhotoOperations(sessions)
+        self.location_operations = LocationOperations(sessions)
         self.vacancy_invitation_operations = VacancyInvitationOperations(sessions)
         self.resume_operations = ResumeOperations(sessions)
         self.saved_resume_operations = SavedResumeOperations(sessions)
@@ -58,4 +60,4 @@ class OperationsManager:
         self.exec_company_operations = ExecCompanyOperations(sessions)
         self.exec_resume_operations = ExecResumeOperations(sessions)
         self.exec_vacancy_operations = ExecVacancyOperations(sessions)
-        log.info("Operações do banco prontas (20 tabelas)")
+        log.info("Operações do banco prontas (21 tabelas)")

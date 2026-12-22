@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { Link } from "react-router-dom"
 import { CalendarIcon, CheckCircle2Icon, EyeIcon, FileTextIcon, SparklesIcon, TriangleAlertIcon, UploadIcon } from "lucide-react"
+import { EMPTY_PLACE, LocationFilters, type PlaceFilter } from "@/components/LocationFilters"
 import { PageHeader } from "@/components/PageHeader"
 import { SearchHistoryList } from "@/components/SearchHistoryList"
 import { SearchProgress } from "@/components/SearchProgress"
@@ -11,13 +12,15 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
+import { Textarea } from "@/components/ui/textarea"
 import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
 import { api, errorMessage } from "@/lib/api"
 import { formatDate } from "@/lib/format"
-import type { Recommendations, Recommended, SavedResume, SavedSearch } from "@/lib/types"
+import { WORK_MODEL_LABEL, type Recommendations, type Recommended, type SavedResume, type SavedSearch, type WorkModel } from "@/lib/types"
 
 /** Faixa da similaridade: o cosseno do vetor raramente passa de 70%, então 60% já é uma ótima combinação. */
 function band(percent: number) {
@@ -67,6 +70,10 @@ function StatusBadge({ item }: { item: Recommended }) {
 export default function RecommendationsPage() {
   const [saved, setSaved] = useState<SavedResume[] | null>(null)
   const [selected, setSelected] = useState<number | null>(null)
+  const [niche, setNiche] = useState("")
+  const [workModel, setWorkModel] = useState<WorkModel | null>(null)
+  const [place, setPlace] = useState<PlaceFilter>(EMPTY_PLACE)
+  const [preferences, setPreferences] = useState("")
   const [creating, setCreating] = useState(false)
   const [applyToAll, setApplyToAll] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -182,6 +189,13 @@ export default function RecommendationsPage() {
           }
         },
         controller.signal,
+        { niche: niche.trim(), workModel: workModel ?? "", state: place.uf,
+          city: place.city?.name ?? "",
+          neighborhood: place.neighborhood.trim(),
+          street: place.street.trim(),
+          zipCode: place.zip.trim(),
+          preferences: preferences.trim(),
+        },
       )
     } catch (error) {
       if (!controller.signal.aborted) toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
@@ -324,6 +338,49 @@ export default function RecommendationsPage() {
                     Cadastrar outro currículo
                   </button>
                 </FieldDescription>
+              </Field>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="recommend-niche">Nicho (opcional)</FieldLabel>
+                  <Input id="recommend-niche" placeholder="Ex.: Tecnologia" value={niche} onChange={(e) => setNiche(e.target.value)} />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="recommend-work-model">Modelo (opcional)</FieldLabel>
+                  <Select
+                    items={[{ value: "", label: "Qualquer" }, ...(Object.keys(WORK_MODEL_LABEL) as WorkModel[]).map((value) => ({ value, label: WORK_MODEL_LABEL[value] }))]}
+                    value={workModel ?? ""}
+                    onValueChange={(value) => setWorkModel(value ? (value as WorkModel) : null)}
+                  >
+                    <SelectTrigger id="recommend-work-model" className="w-full">
+                      <SelectValue placeholder="Qualquer" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        <SelectItem value="">Qualquer</SelectItem>
+                        {(Object.keys(WORK_MODEL_LABEL) as WorkModel[]).map((value) => (
+                          <SelectItem key={value} value={value}>{WORK_MODEL_LABEL[value]}</SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              </div>
+              <Field>
+                <FieldLabel htmlFor="recommend-preferences">Preferências (opcional)</FieldLabel>
+                <Textarea
+                  id="recommend-preferences"
+                  rows={3}
+                  maxLength={1000}
+                  placeholder="Ex.: prefiro trabalhar com dados, em empresa de tecnologia, e não quero vaga de atendimento."
+                  value={preferences}
+                  onChange={(e) => setPreferences(e.target.value)}
+                />
+                <FieldDescription>A IA leva isso em conta ao escolher as vagas para você.</FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel>Local (opcional)</FieldLabel>
+                <LocationFilters value={place} onChange={setPlace} />
+                <FieldDescription>Filtre por estado, cidade, bairro, rua ou CEP (CEP completo, com 8 dígitos).</FieldDescription>
               </Field>
               <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border p-3 text-sm hover:bg-muted/50">
                 <input

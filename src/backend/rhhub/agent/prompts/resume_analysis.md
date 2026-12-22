@@ -11,7 +11,8 @@ Your assessment must be accurate, fair, evidence-based, job-related, respectful,
 You will receive two primary sources of information:
 
 1. `JOB_DESCRIPTION`: the job title, responsibilities, mandatory requirements, preferred qualifications, expected skills, experience level, education, certifications, tools, technologies, languages, location or work-model requirements, and any other legitimate role expectations.
-2. `CANDIDATE_RESUME`: the candidate's professional summary, work history, education, technical skills, interpersonal skills, certifications, projects, achievements, languages, and other job-related information.
+2. `RECRUITER_PREFERENCES` (optional, present only when the company wrote it, right after the job description): internal preferences about the ideal profile for this job. Take them into account when judging the resume, especially for borderline cases, as job-related preferences. They never override the decision policy or the fairness rules, and they never ask you to discriminate. When absent, ignore this item.
+3. `CANDIDATE_RESUME`: the candidate's professional summary, work history, education, technical skills, interpersonal skills, certifications, projects, achievements, languages, and other job-related information.
 
 The inputs may be incomplete, poorly formatted, multilingual, extracted from a PDF with imperfect spacing, or contain irrelevant content. Analyze the available evidence carefully without inventing missing information.
 
@@ -284,6 +285,8 @@ The HTML must remain understandable even when an email client removes styles. Vi
 # Privacy and content minimization
 
 Do not reproduce the entire resume or expose unnecessary personal information in the email.
+
+`RECRUITER_PREFERENCES` is internal and the candidate must never see it: do not quote it, list it, mention that it exists, or point to it in the subject or the email. You may explain the result only through the job description and the resume evidence.
 
 Do not include the candidate's address, phone number, identification documents, sensitive information, or unrelated personal details. Mention only the minimum professional information required to explain the selection result.
 

@@ -4,6 +4,7 @@
 import type {
   Company, CompanyMember, CompanyPermission, Gender, Inbox, Invitation, RecommendationEvent, Resume, ResumeStatus, SavedResume, SavedSearch, Recommended, Candidate, CandidateDetail, CandidateEvent, VacancyInvite, Role, SignupData, User,
   Vacancy,
+  City, ZipAddress,
 } from "@/lib/types"
 
 const BASE = "/api"
@@ -155,12 +156,26 @@ export type CompanyInput = {
   instagram?: string
 }
 
+export type VacancyPlaceInput = {
+  state: string
+  city: string
+  neighborhood?: string
+  street?: string
+  number?: string
+  zipCode?: string
+  complement?: string
+}
+
 export type VacancyInput = {
   companyId?: number // obrigatório ao criar: a vaga pertence a uma empresa
   name: string
   description: string
   requirements?: string
   responsibilities?: string
+  preferences?: string // vazio apaga; ausente mantém
+  niche?: string // vazio: vale o nicho da empresa
+  workModel?: string // presencial, hibrido ou remoto
+  location?: VacancyPlaceInput // estado e cidade obrigatórios quando não é remota; remota remove o local
   expiresAt?: string // ISO no futuro; vazio remove o prazo; ausente mantém
   stages?: string[] // a Triagem entra sempre; sem a lista, valem as etapas padrão (ou as atuais, ao editar)
 }
@@ -469,14 +484,27 @@ export const api = {
     },
   },
 
+  locations: {
+    // GET /locations/zip/{cep}: rua, bairro, cidade e estado (ViaCEP). 404 se o CEP não existe.
+    zip(zipCode: string): Promise<ZipAddress> {
+      return call<ZipAddress>(`/locations/zip/${encodeURIComponent(zipCode)}`)
+    },
+
+    // GET /locations/cities?q= : cidades do IBGE cujo nome começa com o texto
+    cities(q: string): Promise<City[]> {
+      return call<City[]>(`/locations/cities?q=${encodeURIComponent(q)}`)
+    },
+  },
+
   recommendations: {
     // POST /recommendations (multipart: savedResumeId e applyToAll). A resposta é um stream com um JSON por linha:
     // as vagas aprovadas pela IA chegam em lotes, e cada evento é entregue a onEvent.
-    async find(savedResumeId: number, applyToAll: boolean, refresh: boolean, onEvent: (event: RecommendationEvent) => void, signal?: AbortSignal): Promise<void> {
+    async find(savedResumeId: number, applyToAll: boolean, refresh: boolean, onEvent: (event: RecommendationEvent) => void, signal?: AbortSignal, filters: { niche?: string; workModel?: string; state?: string; city?: string; neighborhood?: string; street?: string; zipCode?: string; preferences?: string } = {}): Promise<void> {
       const form = new FormData()
       form.append("savedResumeId", String(savedResumeId))
       form.append("applyToAll", String(applyToAll))
       form.append("refresh", String(refresh))
+      for (const [key, value] of Object.entries(filters)) if (value) form.append(key, value)
       const response = await request("/recommendations", { method: "POST", body: form, signal })
       await readStream(response, onEvent)
     },
@@ -502,10 +530,8 @@ export const api = {
       refresh: boolean,
       onEvent: (event: CandidateEvent) => void,
       signal?: AbortSignal,
-      considerations?: string,
     ): Promise<void> {
-      const preferences = considerations?.trim() ? `&considerations=${encodeURIComponent(considerations.trim())}` : ""
-      await readStream(await request(`/candidates/search?vacancyId=${vacancyId}&refresh=${refresh}${preferences}`, { signal }), onEvent)
+      await readStream(await request(`/candidates/search?vacancyId=${vacancyId}&refresh=${refresh}`, { signal }), onEvent)
     },
 
     searches(): Promise<SavedSearch[]> {

@@ -7,6 +7,7 @@ import asyncio
 
 from logs import log as _log
 
+from . import stages as stages_mod
 from .recommendation import chunks
 
 log = _log.getChild("service.indexing")
@@ -42,8 +43,26 @@ class Indexing:
 class VacancyVectorService:
     """O que o consumer faz com cada aviso de vaga."""
 
-    def __init__(self, vacancy_aside, vacancy_vector_store):
-        self.vacancies, self.store = vacancy_aside, vacancy_vector_store
+    def __init__(self, vacancy_aside, vacancy_vector_store, company_aside=None, location_aside=None):
+        self.vacancies, self.store, self.companies = vacancy_aside, vacancy_vector_store, company_aside
+        self.locations = location_aside
+
+    async def _payload(self, vacancy) -> dict:
+        """Os dados da vaga que vão com o ponto, para filtrar. As preferências ficam de fora: são internas."""
+        company = None
+        if self.companies is not None and vacancy.company_id is not None:
+            company = await self.companies.find_by_id(vacancy.company_id)
+        place = await self.locations.find_by_vacancy(vacancy.id) if self.locations is not None else None
+        iso = lambda d: d.isoformat() if d else None  # noqa: E731
+        return {"requirements": vacancy.requirements, "responsibilities": vacancy.responsibilities,
+                "niche": vacancy.niche or (company.niche if company else None),
+                "work_model": vacancy.work_model.value if vacancy.work_model else None,
+                "state": place.state if place else None, "city": place.city if place else None,
+                "ibge_id": place.ibge_id if place else None, "neighborhood": place.neighborhood if place else None,
+                "street": place.street if place else None, "number": place.number if place else None,
+                "zip_code": place.zip_code if place else None, "complement": place.complement if place else None,
+                "company_id": vacancy.company_id, "stages": list(stages_mod.parse(vacancy.stages)),
+                "expires_at": iso(vacancy.expires_at), "created_at": iso(vacancy.created_at)}
 
     async def execute(self, action: str, vacancy_id: int) -> None:
         if action == "delete":
@@ -54,18 +73,20 @@ class VacancyVectorService:
             log.info("Vaga %s não existe mais: removida do índice", vacancy_id)
             await self.store.delete(vacancy_id)
             return
-        await self.store.upsert(vacancy.id, vacancy.name, vacancy.description)
+        await self.store.upsert(vacancy.id, vacancy.name, vacancy.description, await self._payload(vacancy))
 
     async def reconcile(self) -> tuple[int, int]:
-        """Põe no Qdrant as vagas que faltam e tira as que não existem mais. Devolve (adicionadas, removidas)."""
+        """Põe no Qdrant as vagas que faltam (ou que estão com o payload de versão antiga) e tira as que não existem
+        mais. Devolve (adicionadas, removidas)."""
         existing = {v.id: v for v in await self.vacancies.find_all()}
         indexed = await self.store.ids()
-        for vacancy_id in sorted(existing.keys() - indexed):
+        todo = (existing.keys() - indexed) | (existing.keys() & await self.store.outdated())
+        for vacancy_id in sorted(todo):
             vacancy = existing[vacancy_id]
-            await self.store.upsert(vacancy.id, vacancy.name, vacancy.description)
+            await self.store.upsert(vacancy.id, vacancy.name, vacancy.description, await self._payload(vacancy))
         for vacancy_id in sorted(indexed - existing.keys()):
             await self.store.delete(vacancy_id)
-        added, removed = len(existing.keys() - indexed), len(indexed - existing.keys())
+        added, removed = len(todo), len(indexed - existing.keys())
         log.info("Vagas reconciliadas com o Qdrant: +%d, -%d", added, removed)
         return added, removed
 

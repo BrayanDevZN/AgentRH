@@ -102,7 +102,7 @@ class FakeVectorStore:
     def __init__(self):
         self.points = {}
 
-    async def upsert(self, vacancy_id, name, description):
+    async def upsert(self, vacancy_id, name, description, extra=None):
         self.points[vacancy_id] = (name, description)
 
     async def delete(self, vacancy_id):
@@ -111,7 +111,10 @@ class FakeVectorStore:
     async def ids(self):
         return set(self.points)
 
-    async def query_many(self, texts, limit=10, min_score=None, candidates=None):
+    async def outdated(self):
+        return set()
+
+    async def query_many(self, texts, limit=10, min_score=None, candidates=None, filters=None):
         words = {w.lower() for t in texts for w in t.split()}
         hits = []
         for vacancy_id, (name, description) in self.points.items():

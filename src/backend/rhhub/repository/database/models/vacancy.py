@@ -4,7 +4,8 @@ from sqlalchemy import ForeignKey, Index, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..base import Base
-from ..types import BigId, UtcDateTime, created_at
+from ..types import BigId, UtcDateTime, created_at, enum_type
+from .enums import WorkModel
 
 
 class Vacancy(Base):
@@ -20,6 +21,9 @@ class Vacancy(Base):
     description: Mapped[str] = mapped_column(Text)
     requirements: Mapped[str | None] = mapped_column(Text)
     responsibilities: Mapped[str | None] = mapped_column(Text)
+    preferences: Mapped[str | None] = mapped_column(Text)  # interna: só quem gerencia a vaga vê; a IA da triagem lê
+    niche: Mapped[str | None] = mapped_column(String(80))  # vazio nas vagas antigas: vale o nicho da empresa
+    work_model: Mapped[WorkModel | None] = mapped_column(enum_type(WorkModel, 10, "work_model"))
     stages: Mapped[str | None] = mapped_column(Text)
     expires_at: Mapped[datetime | None] = mapped_column(UtcDateTime)
     created_at: Mapped[datetime] = created_at()

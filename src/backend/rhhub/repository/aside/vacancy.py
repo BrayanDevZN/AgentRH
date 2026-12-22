@@ -11,8 +11,8 @@ COMPANY_COUNTS = ("cache:company:q:",)  # o número de vagas da empresa muda
 class VacancyAside(BaseAside):
     table = "vacancy"
     model = Vacancy
-    # apagar a vaga leva junto foto, candidaturas e convites
-    cascade = ("cache:vacancy_photo:", "cache:resume:", "cache:vacancy_invitation:", *COMPANY_COUNTS)
+    # apagar a vaga leva junto foto, local, candidaturas e convites
+    cascade = ("cache:vacancy_photo:", "cache:location:", "cache:resume:", "cache:vacancy_invitation:", *COMPANY_COUNTS)
 
     async def find_by_id(self, id_: int) -> Vacancy | None:
         return await self._cached_one(self.id_key(id_), lambda: self.ops.find_by_id(id_))

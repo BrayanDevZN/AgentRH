@@ -8,6 +8,7 @@ from .company import CompanyOperations
 from .company_invitation import CompanyInvitationOperations
 from .company_member import CompanyMemberOperations
 from .company_photo import CompanyPhotoOperations
+from .location import LocationOperations
 from .dead_letter import DeadLetterOperations
 from .execution import ExecutionOperations
 from .exec_company import ExecCompanyOperations
@@ -29,7 +30,7 @@ from .vacancy_photo import VacancyPhotoOperations
 __all__ = [
     "ExecCompanyOperations", "ExecResumeOperations", "ExecVacancyOperations", "ExecutionOperations",
     "BaseOperations", "CompanyInvitationOperations", "CompanyMemberOperations", "CompanyOperations",
-    "CompanyPhotoOperations", "DeadLetterOperations", "NotificationOperations", "OperationsManager", "PhotoOperations",
+    "CompanyPhotoOperations", "LocationOperations", "DeadLetterOperations", "NotificationOperations", "OperationsManager", "PhotoOperations",
     "ResumeOperations", "SavedResumeOperations",
     "SearchOperations", "SearchResumeOperations", "SearchVacancyOperations", "UserOperations", "UserPhotoOperations",
     "VacancyInvitationOperations", "VacancyOperations", "VacancyPhotoOperations", "join_permissions", "operation",

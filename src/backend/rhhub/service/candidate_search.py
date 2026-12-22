@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import hashlib
 from collections.abc import AsyncIterator
 
 import exceptions as ex
@@ -28,7 +27,6 @@ RESULTS = 20
 MIN_SCORE = 0.2
 CANDIDATES = 60
 MAX_QUERY_CHARS = 2500
-MAX_CONSIDERATIONS = 500
 PROMPTS = ("candidate_match",)
 
 
@@ -61,7 +59,6 @@ class Search:
     candidates: list[Candidate]  # uma por pessoa
     cached: bool = False
     existing_id: int | None = None  # busca já salva para essa vaga
-    considerations: str | None = None  # o que quem busca prefere nos currículos; vai para a IA
 
 
 @dataclasses.dataclass(frozen=True)
@@ -84,31 +81,19 @@ class CandidateDetail:
     content: str
 
 
-def clean_considerations(raw: str | None) -> str | None:
-    """Opcional: vazio vira None (e nada disso chega à IA)."""
-    if raw is None or not raw.strip():
-        return None
-    value = " ".join(raw.split())
-    if len(value) > MAX_CONSIDERATIONS:
-        raise ex.Invalid(f"As considerações podem ter no máximo {MAX_CONSIDERATIONS} caracteres.")
-    return value
+def cache_key(user_id: int, vacancy_id: int) -> str:
+    return f"match:candidates:{user_id}:{vacancy_id}"
 
 
-def cache_key(user_id: int, vacancy_id: int, considerations: str | None = None) -> str:
-    """Com considerações o resultado é outro: cada texto tem a sua chave."""
-    key = f"match:candidates:{user_id}:{vacancy_id}"
-    return key if considerations is None else f"{key}:{hashlib.sha1(considerations.encode()).hexdigest()[:12]}"
-
-
-def match_input(vacancy: Vacancy, resume_text: str, considerations: str | None = None) -> str:
+def match_input(vacancy: Vacancy, resume_text: str) -> str:
     """A vaga vem primeiro: é igual em todas as chamadas, e o servidor do modelo pode reaproveitar o começo."""
     job = f"JOB_DESCRIPTION:\nTitle: {vacancy.name}\n{vacancy.description}"
     if vacancy.requirements is not None:
         job += f"\n\nREQUIREMENTS:\n{vacancy.requirements}"
     if vacancy.responsibilities is not None:
         job += f"\n\nRESPONSIBILITIES:\n{vacancy.responsibilities}"
-    if considerations is not None:
-        job += f"\n\nRECRUITER_PREFERENCES:\n{considerations}"
+    if vacancy.preferences is not None:  # as preferências da vaga: internas, só a IA lê
+        job += f"\n\nRECRUITER_PREFERENCES:\n{vacancy.preferences}"
     return f"{job}\n\nCANDIDATE_RESUME:\n{resume_text}"
 
 
@@ -128,11 +113,9 @@ class CandidateSearchService:
         self.history = history
         self.chooser = ResumeChooser(getattr(resume_vector_store, "reranker", None), agent)
 
-    async def prepare(self, actor: User, vacancy_id: int, refresh: bool = False,
-                      considerations: str | None = None) -> Search:
+    async def prepare(self, actor: User, vacancy_id: int, refresh: bool = False) -> Search:
         """Tudo o que pode falhar com um status HTTP, antes de o stream começar: confere a permissão, olha o cache e,
         sem ele, faz a busca por similaridade com reranking e lê os currículos encontrados."""
-        considerations = clean_considerations(considerations)
         vacancy = await self.vacancies.find_by_id(vacancy_id)
         if vacancy is None:
             raise ex.NotFound("Vaga não encontrada.")
@@ -141,12 +124,11 @@ class CandidateSearchService:
 
         existing = await self.history.find(actor.id, SearchType.RESUME, vacancy_id)
         existing_id = existing.id if existing else None
-        cached = None if refresh else await self.cache.cache_list_get(cache_key(actor.id, vacancy_id, considerations))
+        cached = None if refresh else await self.cache.cache_list_get(cache_key(actor.id, vacancy_id))
         if cached is not None:
             found = await self._hits(actor, vacancy_id, cached)
             log.info("Busca de candidatos da vaga %s por %s: %d do cache", vacancy_id, actor.email, len(found))
-            return Search(vacancy, [Candidate([(hit, "")]) for hit in found], cached=True, existing_id=existing_id,
-                          considerations=considerations)
+            return Search(vacancy, [Candidate([(hit, "")]) for hit in found], cached=True, existing_id=existing_id)
 
         hits = await self.store.query(vacancy_text(vacancy), limit=RESULTS * 2, min_score=MIN_SCORE,
                                       candidates=CANDIDATES)
@@ -167,7 +149,7 @@ class CandidateSearchService:
                 break
         log.info("Busca de candidatos da vaga %s por %s: %d para a IA avaliar", vacancy_id, actor.email,
                  len(candidates))
-        return Search(vacancy, candidates, existing_id=existing_id, considerations=considerations)
+        return Search(vacancy, candidates, existing_id=existing_id)
 
     async def stream(self, actor: User, search: Search) -> AsyncIterator[Progress | Batch | Finished]:
         total = len(search.candidates)
@@ -190,7 +172,7 @@ class CandidateSearchService:
             yield Batch(items, event.done, total)
 
         if not search.cached and not unevaluated:
-            await self.cache.cache_list_set(cache_key(actor.id, search.vacancy.id, search.considerations),
+            await self.cache.cache_list_set(cache_key(actor.id, search.vacancy.id),
                                             [{"id": h.saved.id, "score": h.score} for h in approved], CACHE_TTL)
         if not unevaluated:  # com erro da IA, a busca salva fica como estava
             await self.history.publish(actor.id, SearchType.RESUME, search.vacancy.id,
@@ -231,10 +213,10 @@ class CandidateSearchService:
         async def evaluate(candidate: Candidate) -> bool:
             if candidate.chosen is None:  # a pessoa mandou mais de um currículo: fica o melhor para a vaga
                 options = [(hit.saved.id, text) for hit, text in candidate.options]
-                best = await self.chooser.choose(vacancy_text(search.vacancy), options, search.considerations)
+                best = await self.chooser.choose(vacancy_text(search.vacancy), options, search.vacancy.preferences)
                 candidate.chosen = next(hit for hit, _ in candidate.options if hit.saved.id == best)
             text = next(t for hit, t in candidate.options if hit is candidate.chosen)
-            return await ask_match(self.agent, match_input(search.vacancy, text, search.considerations), PROMPTS,
+            return await ask_match(self.agent, match_input(search.vacancy, text), PROMPTS,
                                    f"Currículo {candidate.chosen.saved.id}")
 
         async for event in evaluate_in_batches(search.candidates, evaluate):

@@ -25,6 +25,8 @@ from service import (AdminService, AnalyzeResumeService, AuthService, CandidateS
 from topics import TopicEnsurer
 from utils.document import PdfDocxTextExtractor
 from utils.google import build_google
+from utils.locations import Locations
+from utils.zipcodes import ZipCodes
 from utils.sender import build_sender
 
 log = _log.getChild("app.container")
@@ -65,6 +67,7 @@ class Container:
         vacancy_indexing = Indexing(self.producer.vacancy_vector_publisher, "Vaga")
         resume_indexing = Indexing(self.producer.resume_vector_publisher, "Currículo salvo")
 
+        self.cities, self.zip_codes = Locations(), ZipCodes()
         self.execution = ExecutionGuard(a.execution_aside, a.exec_vacancy_aside, a.exec_resume_aside,
                                         a.exec_company_aside)
         self.notification_service = NotificationService(a.notification_aside, a.user_aside)
@@ -81,7 +84,8 @@ class Container:
             a.company_aside, a.company_member_aside, a.company_invitation_aside, a.company_photo_aside, a.user_aside,
             a.vacancy_aside, notifier, self.access, vacancy_indexing)
         self.vacancy_service = VacancyService(a.vacancy_aside, a.vacancy_photo_aside, self.policy, a.resume_aside,
-                                              self.access, a.company_aside, clock, vacancy_indexing)
+                                              self.access, a.company_aside, clock, vacancy_indexing, a.location_aside, self.cities,
+                                              self.zip_codes)
         self.resume_service = ResumeService(
             a.resume_aside, a.vacancy_aside, self.extractor, self.producer.analysis_publisher, notifier, self.access,
             a.company_member_aside, clock, a.saved_resume_aside)
@@ -107,7 +111,8 @@ class Container:
             self.producer.email_publisher, notifier, self.composer, self.brand, guard=self.execution)
         self.deliver_email = DeliverEmailService(self.sender)
         self.save_search = SaveSearchService(a.search_aside, a.search_vacancy_aside, a.search_resume_aside)
-        self.vacancy_vector_service = VacancyVectorService(a.vacancy_aside, self.vector.vacancy_vector_store)
+        self.vacancy_vector_service = VacancyVectorService(a.vacancy_aside, self.vector.vacancy_vector_store,
+                                                           a.company_aside, a.location_aside)
         self.resume_indexing_service = ResumeIndexingService(a.saved_resume_aside, self.extractor,
                                                              self.vector.resume_vector_store)
 
@@ -154,7 +159,7 @@ class Container:
     async def close(self) -> None:
         log.info("Encerrando a aplicação")
         await self.producer.close()
-        for name, part in (("Qdrant", self.vector), ("IA", self.agent), ("Google", self.google), ("Redis", self.cache),
+        for name, part in (("Qdrant", self.vector), ("IBGE", self.cities), ("ViaCEP", self.zip_codes), ("IA", self.agent), ("Google", self.google), ("Redis", self.cache),
                            ("banco", self.database)):
             try:
                 await part.close()

@@ -23,6 +23,7 @@ from .execution import ExecutionAside
 from .exec_company import ExecCompanyAside
 from .exec_resume import ExecResumeAside
 from .exec_vacancy import ExecVacancyAside
+from .location import LocationAside
 from .notification import NotificationAside
 from .resume import ResumeAside
 from .saved_resume import SavedResumeAside
@@ -51,6 +52,7 @@ class AsideManager:
         self.company_invitation_aside = CompanyInvitationAside(cache, operations.company_invitation_operations)
         self.vacancy_aside = VacancyAside(cache, operations.vacancy_operations)
         self.vacancy_photo_aside = VacancyPhotoAside(cache, operations.vacancy_photo_operations)
+        self.location_aside = LocationAside(cache, operations.location_operations)
         self.vacancy_invitation_aside = VacancyInvitationAside(cache, operations.vacancy_invitation_operations)
         self.resume_aside = ResumeAside(cache, operations.resume_operations)
         self.saved_resume_aside = SavedResumeAside(cache, operations.saved_resume_operations)
@@ -63,4 +65,4 @@ class AsideManager:
         self.exec_company_aside = ExecCompanyAside(cache, operations.exec_company_operations)
         self.exec_resume_aside = ExecResumeAside(cache, operations.exec_resume_operations)
         self.exec_vacancy_aside = ExecVacancyAside(cache, operations.exec_vacancy_operations)
-        log.info("Cache-aside pronto (20 tabelas)")
+        log.info("Cache-aside pronto (21 tabelas)")

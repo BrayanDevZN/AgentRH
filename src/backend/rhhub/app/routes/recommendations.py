@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Response, Form
 
+from service import rules
 from service.execution import VACANCY
 from service.match import Existing, Progress
-from service.recommendation import Batch
+from service.recommendation import Batch, clean_filters
 
 from .. import views as v
 from ..depends import Actor, Container, parse_id
@@ -35,13 +36,19 @@ async def _event(c, event) -> dict:
 
 @router.post("")
 async def recommend(actor: Actor, c: Container, savedResumeId: str | None = Form(None),
-                    applyToAll: bool = Form(False), refresh: bool = Form(False)):
+                    applyToAll: bool = Form(False), refresh: bool = Form(False), niche: str | None = Form(None),
+                    workModel: str | None = Form(None), state: str | None = Form(None),
+                    city: str | None = Form(None), neighborhood: str | None = Form(None),
+                    street: str | None = Form(None), zipCode: str | None = Form(None),
+                    preferences: str | None = Form(None)):
     """multipart: savedResumeId e applyToAll (opcional). Responde em NDJSON (um JSON por linha): `progress`, `results`
     (as vagas aprovadas pela IA em cada lote; `status`: open, sent, already ou failed), e no fim `done`. Depois que o
     stream começa o status HTTP não muda mais: uma falha chega como `error`."""
     saved_id = parse_id(savedResumeId, "Currículo salvo") if savedResumeId else None
     await c.execution.wait(VACANCY)
-    search = await c.recommendation_service.prepare(actor, saved_id, refresh)
+    filters = await clean_filters(c.cities, niche, workModel, state, city, neighborhood, street, zipCode)
+    search = await c.recommendation_service.prepare(actor, saved_id, refresh, filters,
+                                                    rules.candidate_preferences(preferences))
 
     async def events():
         async for event in c.recommendation_service.stream(actor, search, applyToAll):

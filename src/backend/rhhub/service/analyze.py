@@ -33,6 +33,8 @@ def build_input(vacancy: Vacancy, user: User, resume_text: str) -> str:
         job += f"\n\nREQUIREMENTS:\n{vacancy.requirements}"
     if vacancy.responsibilities is not None:
         job += f"\n\nRESPONSIBILITIES:\n{vacancy.responsibilities}"
+    if vacancy.preferences is not None:
+        job += f"\n\nRECRUITER_PREFERENCES:\n{vacancy.preferences}"
     return f"{job}\n\nCANDIDATE_NAME: {user.name}\n\nCANDIDATE_RESUME:\n{resume_text}"
 
 
