@@ -29,6 +29,7 @@ Publique vagas, receba candidaturas, acompanhe cada etapa do processo seletivo e
 
 [Visão geral](#-visão-geral) ·
 [Funcionalidades](#-funcionalidades) ·
+[Assistente](#-assistente-multiagente) ·
 [Arquitetura](#-arquitetura) ·
 [Tecnologias](#-tecnologias) ·
 [Como rodar](#-como-rodar) ·
@@ -61,7 +62,8 @@ Este repositório é a versão **Python** do RhHub: o AgentRH original (FastAPI)
 | **Empresas** | Cadastro com **CNPJ** (validado) e nicho obrigatórios; cidade, site, Instagram, descrição e logo são opcionais. Aba **Empresas** com pesquisa por nome, nicho, cidade ou CNPJ. Uma empresa tem **n vagas**, e a vaga só pode ser criada dentro de uma empresa |
 | **Equipe e permissões** | A dona **convida funcionários** por e-mail (o convite aparece na aba Empresas, e a pessoa aceita ou recusa) e define as permissões de cada um: `vacancies` (vagas), `resumes` (candidaturas e etapas), `members` (equipe) e `company` (dados da empresa). Ninguém concede o que não tem; a dona não perde permissões nem é removida |
 | **Vagas para você** | O candidato escolhe um currículo salvo; a busca vetorial com reranking traz até 20 vagas e a IA confere, de duas em duas, se o currículo serve para cada uma. As aprovadas aparecem na tela à medida que ficam prontas (cache de 60 s) |
-| **Assistente** | Conversas com nome (até 50 por pessoa), com anexo de PDF, DOCX, imagem ou **áudio** (até 10 MB; o áudio é gravado no próprio chat ou enviado como arquivo e transcrito em texto). A IA responde em stream (NDJSON) com a janela das últimas 5 trocas (Redis) e duas ferramentas: `search_memory` (trocas antigas no Qdrant) e `read_file` (texto dos anexos no banco). Cada troca vai pelo Kafka para o banco e para o Qdrant; 20 mensagens por minuto |
+| **Assistente** | Agente orquestrador com **subagentes** de currículos, vagas e candidaturas, que age pela conversa: cria currículo em PDF, publica vaga, envia candidatura e explica como usar o app. Aceita PDF, DOCX, imagem e **áudio** ([detalhes](#-assistente-multiagente)) |
+| **Página inicial** | Campo para perguntar ao assistente, sugestões prontas e atalhos para as buscas, além dos indicadores e das candidaturas recentes |
 | **Buscar candidatos** | A empresa escolhe uma vaga; a busca vetorial com reranking traz até 20 currículos salvos e a IA mostra, de dois em dois, os que servem para ela (cache de 60 s) |
 | **Vagas** | Nome único dentro da empresa, descrição, requisitos e responsabilidades, foto de capa, **data de expiração opcional**, contador de candidatos (para admins) |
 | **Etapas do processo** | Por padrão *Triagem → Entrevista → Contratado*. Só a **Triagem é obrigatória**; o admin remove, troca ou acrescenta etapas |
@@ -69,6 +71,43 @@ Este repositório é a versão **Python** do RhHub: o AgentRH original (FastAPI)
 | **Notificações** | E-mail a cada resultado e mudança de etapa, e **sino dentro do app** com contador de não lidos, lista e atalho para o assunto |
 | **Administração** | Gestão de usuários e papéis, visão de todas as candidaturas, admin raiz criado no primeiro acesso |
 | **Segurança** | BCrypt (custo 12), JWT HS256, CORS restrito, cabeçalhos de segurança, **rate limit por IP** no Redis |
+
+## 🤖 Assistente multiagente
+
+Um **orquestrador** conversa com a pessoa e chama, como ferramenta, o especialista de cada assunto. Cada subagente tem o próprio prompt e as próprias ferramentas, e age sempre em nome de quem está logado, com as mesmas permissões e regras das telas.
+
+```mermaid
+flowchart TB
+    U([Pessoa]) <-->|stream NDJSON| O[Orquestrador]
+    O --> R[resume_agent<br/>currículos]
+    O --> V[vacancy_agent<br/>vagas]
+    O --> A[application_agent<br/>candidaturas]
+    O --> H[app_help<br/>manual do RhHub]
+    O --> M[search_memory · read_file<br/>read_previous_results]
+    R --> S[service: as mesmas regras das telas]
+    V --> S
+    A --> S
+    V --> Q[(Qdrant<br/>busca por similaridade)]
+```
+
+| Peça | O que faz |
+|---|---|
+| **Currículos** | Lista, lê, cria, altera, renomeia e exclui os currículos salvos. Gera o **PDF** a partir do texto de cada página, com cor opcional; o que não cabe passa para a página seguinte |
+| **Vagas** | Busca por similaridade com várias palavras-chave, lê, publica, altera e exclui. Só mexe nas vagas das empresas em que a pessoa tem a permissão `vacancies` |
+| **Candidaturas** | Envia um currículo salvo para uma vaga, mostra status, etapa e o resultado da análise e exclui candidaturas |
+| **Ajuda** | Explica como fazer cada coisa e manda um cartão que leva à tela certa |
+
+**Na tela, a conversa vai além do texto:**
+
+- **Cartão de permissão:** enviar candidatura, alterar e excluir só acontecem depois do **Permitir**.
+- **Cartão de perguntas:** quando faltam dados, o assistente monta um questionário de múltipla escolha e texto livre.
+- **Cartões de vaga:** com **Ver** e **Candidatar-se**, escolhendo o currículo ali mesmo.
+- **Cartões de currículo:** abrem o PDF em um painel ao lado, para ver e baixar.
+- **Atalhos:** levam à tela sobre a qual se perguntou.
+
+A conversa continua respondendo enquanto a pessoa navega por outras telas. Os ids e nomes do que as ferramentas trouxeram ficam no Redis, para pedidos como "me candidata na segunda".
+
+**Memória:** as últimas trocas ficam no Redis e vão junto em cada mensagem; as antigas são buscadas no Qdrant quando preciso (`search_memory`), e os anexos são relidos do banco (`read_file`). Cada troca vai pelo Kafka para o banco e para o Qdrant.
 
 ## 🏗️ Arquitetura
 
@@ -157,11 +196,11 @@ flowchart TB
 | Pasta | Responsabilidade |
 |---|---|
 | `app` | Rotas REST sob `/api`, dependências (`Depends`: usuário logado, cookies, container), filtros (autenticação, rate limit, cabeçalhos de segurança, CORS), erros no formato `{status, error, message, path}` e o `container.py`, que monta tudo |
-| `service` | Os casos de uso e as regras de negócio (`rules`, `stages`, `permissions`). Acessam os dados **só pelo `aside`** |
+| `service` | Os casos de uso e as regras de negócio (`rules`, `stages`, `permissions`), mais o assistente: `subagents`, `tools` e o manual (`help_topics`). Acessam os dados **só pelo `aside`** |
 | `repository` | `database` (models, operations e migração em ORM async), `aside` (cache-aside), `cache` (Redis) e `vector` (Qdrant) |
 | `auth` | BCrypt, JWT, códigos de verificação e política de acesso |
 | `config` | `settings.py` (lê as variáveis de ambiente) e os templates de e-mail em HTML |
-| `agent` | Prompts da IA (`prompts/*.md`) e o cliente LangChain (`response.py`) |
+| `agent` | Prompts da IA e dos subagentes (`prompts/*.md`) e o cliente LangChain com o ciclo de ferramentas (`response.py`) |
 | `utils` | Envio de e-mail (yagmail), leitura de PDF e DOCX, cliente do Google e embeddings/reranking |
 | `topics` · `producer` · `consumers` | Kafka: criação dos tópicos, publicação das mensagens e consumo com retry e DLQ |
 | `exceptions.py` · `logs.py` | Exceções com status HTTP (`AppException` e filhas) e o log colorido, também gravado em arquivo |
@@ -280,7 +319,7 @@ respeitando o `Retry-After`).
 | Camada | Tecnologias |
 |---|---|
 | **Back end** | Python 3.14, FastAPI, SQLAlchemy 2 async (ORM), asyncpg, aiosqlite, redis-py asyncio, aiokafka, httpx, LangChain |
-| **Documentos** | pypdf (PDF) e python-docx (DOCX) para extrair o texto do currículo |
+| **Documentos** | pypdf (PDF) e python-docx (DOCX) para extrair o texto do currículo, e reportlab para gerar o PDF dos currículos criados pelo assistente |
 | **Front end** | React 19, TypeScript, Vite 8, Tailwind CSS 4, React Router 7, Base UI + componentes no estilo shadcn/ui, lucide-react, Three.js (`@react-three/fiber` e `drei`) na cena 3D do login |
 | **Dados** | PostgreSQL 16, Redis 7 (códigos de verificação, refresh tokens, rate limit e **cache-aside** das leituras), Apache Kafka (tópicos `resume.analysis`, `email.send`, `vacancy.vector` e `resume.vector`), Qdrant (vetores das vagas e dos currículos) |
 | **IA** | **LangChain** (`langchain-openai`, `ChatOpenAI`) falando com qualquer servidor compatível com a API da OpenAI: OpenAI, Groq, Ollama, vLLM, LM Studio, OpenRouter… Aceita **base URL** e **chave de API opcional**. O prompt de triagem fica em `src/backend/rhhub/agent/prompts/resume_analysis.md` |
@@ -298,6 +337,8 @@ AgentRH/
 │   │   ├── rhhub/
 │   │   │   ├── app/                # API: main, middleware, handlers, depends, container, routes/
 │   │   │   ├── service/            # casos de uso e regras de negócio
+│   │   │   │   ├── subagents/      # subagentes de currículos, vagas e candidaturas
+│   │   │   │   └── tools/          # ferramentas do assistente
 │   │   │   ├── repository/         # database (models, operations), aside, cache, vector
 │   │   │   ├── auth/               # BCrypt, JWT, códigos, política de acesso
 │   │   │   ├── config/             # settings e templates de e-mail
@@ -316,7 +357,7 @@ AgentRH/
 │           └── lib/                # api.ts (cliente HTTP), auth, tipos, formatação
 ├── tests/                          # unit, integration e functional (pytest)
 ├── Dockerfile.Api · Dockerfile.Consumer · Dockerfile.kafka · Dockerfile.front · Dockerfile.transcription
-├── compose.yml                     # Postgres, Redis, Qdrant, Kafka, API, consumer e front
+├── compose.yml                     # Postgres, Redis, Qdrant, Kafka, transcrição, API, consumer e front
 └── .github/                        # CI, templates de PR e issue, dependabot, CODEOWNERS
 ```
 

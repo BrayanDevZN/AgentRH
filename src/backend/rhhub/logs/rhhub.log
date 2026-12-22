@@ -1,0 +1,46 @@
+2026-12-21 12:47:51,250 INFO rhhub.database.url: DATABASE_URL não definida: usando SQLite /home/Brayan/AgentRH/src/backend/rhhub/data/rhhub.db
+2026-12-21 12:47:51,271 INFO rhhub.database.engine: Engine criada: SQLite /home/Brayan/AgentRH/src/backend/rhhub/data/rhhub.db
+2026-12-21 12:47:51,272 INFO rhhub.operations: Operações do banco prontas (16 tabelas)
+2026-12-21 12:47:51,273 INFO rhhub.cache.connect: Cliente do Redis criado: localhost:6379
+2026-12-21 12:47:51,273 INFO rhhub.aside: Cache-aside pronto (16 tabelas)
+2026-12-21 12:47:51,273 INFO rhhub.sender: Envio de e-mail: yagmail
+2026-12-21 12:47:51,274 INFO rhhub.agent: IA: servidor em http://localhost:1234/v1
+2026-12-21 12:47:51,742 INFO rhhub.google: Login com Google: ligado
+2026-12-21 12:47:51,924 INFO rhhub.app.main: API montada: 12 grupo(s) de rotas
+2026-12-21 13:08:21,236 INFO rhhub.database.url: DATABASE_URL não definida: usando SQLite /home/Brayan/AgentRH/src/backend/rhhub/data/rhhub.db
+2026-12-21 13:08:21,256 INFO rhhub.database.engine: Engine criada: SQLite /home/Brayan/AgentRH/src/backend/rhhub/data/rhhub.db
+2026-12-21 13:08:21,256 INFO rhhub.operations: Operações do banco prontas (16 tabelas)
+2026-12-21 13:08:21,258 INFO rhhub.cache.connect: Cliente do Redis criado: localhost:6379
+2026-12-21 13:08:21,259 INFO rhhub.aside: Cache-aside pronto (16 tabelas)
+2026-12-21 13:08:21,259 INFO rhhub.sender: Envio de e-mail: yagmail
+2026-12-21 13:08:21,260 INFO rhhub.agent: IA: servidor em http://localhost:1234/v1
+2026-12-21 13:08:22,554 INFO rhhub.google: Login com Google: ligado
+2026-12-21 13:08:22,757 INFO rhhub.app.main: API montada: 12 grupo(s) de rotas
+2026-12-21 14:05:33,997 INFO rhhub.database.url: DATABASE_URL não definida: usando SQLite /home/Brayan/AgentRH/src/backend/rhhub/data/rhhub.db
+2026-12-21 14:05:34,010 INFO rhhub.database.engine: Engine criada: SQLite /home/Brayan/AgentRH/src/backend/rhhub/data/rhhub.db
+2026-12-21 14:05:34,010 INFO rhhub.operations: Operações do banco prontas (19 tabelas)
+2026-12-21 14:05:34,011 INFO rhhub.cache.connect: Cliente do Redis criado: localhost:6379
+2026-12-21 14:05:34,012 INFO rhhub.aside: Cache-aside pronto (19 tabelas)
+2026-12-21 14:05:34,012 INFO rhhub.sender: Envio de e-mail: yagmail
+2026-12-21 14:05:34,013 INFO rhhub.agent: IA: servidor em http://localhost:1234/v1
+2026-12-21 14:05:34,479 INFO rhhub.google: Login com Google: ligado
+2026-12-21 14:05:34,497 INFO rhhub.app.main: API montada: 12 grupo(s) de rotas
+2026-12-21 14:09:44,046 INFO rhhub.database.url: DATABASE_URL não definida: usando SQLite /home/Brayan/AgentRH/src/backend/rhhub/data/rhhub.db
+2026-12-21 14:09:44,056 INFO rhhub.database.engine: Engine criada: SQLite /home/Brayan/AgentRH/src/backend/rhhub/data/rhhub.db
+2026-12-21 14:09:44,056 INFO rhhub.operations: Operações do banco prontas (20 tabelas)
+2026-12-21 14:09:44,058 INFO rhhub.cache.connect: Cliente do Redis criado: localhost:6379
+2026-12-21 14:09:44,058 INFO rhhub.aside: Cache-aside pronto (20 tabelas)
+2026-12-21 14:09:44,058 INFO rhhub.sender: Envio de e-mail: yagmail
+2026-12-21 14:09:44,059 INFO rhhub.agent: IA: servidor em http://localhost:1234/v1
+2026-12-21 14:09:44,586 INFO rhhub.google: Login com Google: ligado
+2026-12-21 14:09:44,601 INFO rhhub.app.main: API montada: 12 grupo(s) de rotas
+2026-12-21 14:49:34,018 INFO rhhub.database.migrate: Não há banco local em /nao/existe
+2026-12-21 14:55:17,506 INFO rhhub.database.url: DATABASE_URL não definida: usando SQLite /home/Brayan/AgentRH/src/backend/rhhub/data/rhhub.db
+2026-12-21 14:55:17,523 INFO rhhub.database.engine: Engine criada: SQLite /home/Brayan/AgentRH/src/backend/rhhub/data/rhhub.db
+2026-12-21 14:55:17,524 INFO rhhub.operations: Operações do banco prontas (20 tabelas)
+2026-12-21 14:55:17,530 INFO rhhub.cache.connect: Cliente do Redis criado: localhost:6379
+2026-12-21 14:55:17,530 INFO rhhub.aside: Cache-aside pronto (20 tabelas)
+2026-12-21 14:55:17,530 INFO rhhub.sender: Envio de e-mail: yagmail
+2026-12-21 14:55:17,531 INFO rhhub.agent: IA: servidor em http://localhost:1234/v1
+2026-12-21 14:55:18,142 INFO rhhub.google: Login com Google: ligado
+2026-12-21 14:55:18,166 INFO rhhub.app.main: API montada: 12 grupo(s) de rotas
