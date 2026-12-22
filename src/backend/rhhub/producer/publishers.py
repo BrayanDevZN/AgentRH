@@ -97,7 +97,8 @@ class ChatPublisher:
         self.producer, self.topics = producer, topics
 
     async def publish(self, conversation_id: int, user_id: int, user_message: str, assistant_message: str,
-                      type_: str = "text", file_ids: list[int] | None = None) -> None:
+                      type_: str = "text", file_ids: list[int] | None = None,
+                      resumes: list[dict] | None = None) -> None:
         await self.producer.send(self.topics.chat, str(conversation_id), json.dumps({
             "conversationId": conversation_id, "userId": user_id, "type": type_, "user": user_message,
-            "assistant": assistant_message, "fileIds": file_ids or []}))
+            "assistant": assistant_message, "fileIds": file_ids or [], "resumes": resumes or []}))

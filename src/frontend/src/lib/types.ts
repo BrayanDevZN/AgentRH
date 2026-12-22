@@ -274,12 +274,22 @@ export type AssistantMessage = {
   user: string
   assistant: string
   files: AssistantFile[]
+  resumes: AssistantResume[]
   created_at: string
 }
+
+/** Currículo criado ou atualizado pelo assistente: vira um cartão na conversa. */
+export type AssistantResume = { id: number; title: string; kind?: "vacancy" | "page"; path?: string } // sem kind, é um currículo
+
+/** Pergunta do cartão: marcar uma opção, várias, ou digitar. */
+export type AssistantQuestion = { question: string; type: "single" | "multiple" | "text"; options: string[] }
+
+/** Alteração que o assistente quer fazer e a pessoa permite ou não. */
+export type AssistantPermission = { id: string; message: string }
 
 export type AssistantEvent =
   | { type: "tool"; name: string }
   | { type: "renamed"; id: number; name: string }
-  | { type: "answer"; text: string; file: AssistantFile | null; transcript?: string | null }
+  | { type: "answer"; text: string; file: AssistantFile | null; transcript?: string | null; resumes?: AssistantResume[]; permissions?: AssistantPermission[]; form?: AssistantQuestion[] }
   | { type: "done" }
   | { type: "error"; message: string }

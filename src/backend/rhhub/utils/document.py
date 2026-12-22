@@ -49,6 +49,18 @@ class PdfDocxTextExtractor:
                         len(content))
         return text
 
+    def extract_pages(self, content: bytes, type_: DocumentType) -> list[str]:
+        """O texto separado por página. O DOCX não tem páginas fixas: vem inteiro como uma."""
+        if type_ != DocumentType.PDF:
+            return [self.extract(content, type_)]
+        from pypdf import PdfReader
+
+        try:
+            return [(page.extract_text() or "").strip() for page in PdfReader(io.BytesIO(content)).pages]
+        except Exception as e:  # noqa: BLE001 - arquivo corrompido, criptografado...
+            log.warning("Não foi possível ler as páginas do PDF (%d bytes): %r", len(content), e)
+            raise ex.Unprocessable("Não foi possível ler o arquivo PDF") from e
+
     @staticmethod
     def _pdf(content: bytes) -> str:
         from pypdf import PdfReader

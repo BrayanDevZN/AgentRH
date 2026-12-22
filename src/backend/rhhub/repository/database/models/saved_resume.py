@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import ForeignKey, Index, LargeBinary, String, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, LargeBinary, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..base import Base
@@ -22,4 +22,6 @@ class SavedResume(Base):
     file: Mapped[bytes] = mapped_column(LargeBinary)
     file_name: Mapped[str] = mapped_column(String(255))
     content_type: Mapped[str] = mapped_column(String(120))
+    pages: Mapped[str | None] = mapped_column(Text)  # JSON {"1": "texto da página 1", "2": ...}
+    color: Mapped[str | None] = mapped_column(String(7))  # cor dos títulos (#RRGGBB) do PDF gerado pelo assistente
     created_at: Mapped[datetime] = created_at()

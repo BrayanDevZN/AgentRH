@@ -2,7 +2,7 @@
 // por isso os cookies HttpOnly de sessão funcionam). Os tokens nunca passam pelo JavaScript.
 
 import type {
-  Company, CompanyMember, CompanyPermission, Gender, Inbox, Invitation, RecommendationEvent, Resume, ResumeStatus, SavedResume, SavedSearch, Recommended, Candidate, CandidateDetail, CandidateEvent, VacancyInvite, Role, SignupData, User,
+  Company, CompanyMember, CompanyPermission, Gender, Inbox, Invitation, RecommendationEvent, Resume, ResumeStatus, SavedResume, AssistantPermission, AssistantQuestion, AssistantResume, SavedSearch, Recommended, Candidate, CandidateDetail, CandidateEvent, VacancyInvite, Role, SignupData, User,
   Vacancy,
   City, ZipAddress, Conversation, AssistantMessage, AssistantEvent,
 } from "@/lib/types"
@@ -451,6 +451,10 @@ export const api = {
       return call<Vacancy[]>(companyId === undefined ? "/vacancies" : `/vacancies?companyId=${companyId}`)
     },
 
+    get(id: number): Promise<Vacancy> {
+      return call<Vacancy>(`/vacancies/${id}`)
+    },
+
     // POST /vacancies (só a descrição é obrigatória; requisitos e responsabilidades são opcionais)
     create(data: VacancyInput): Promise<Vacancy> {
       return call<Vacancy>("/vacancies", "POST", data)
@@ -512,6 +516,18 @@ export const api = {
       if (file) form.append("file", file)
       const response = await request(`/assistant/conversations/${id}/messages`, { method: "POST", body: form, signal })
       await readStream(response, onEvent)
+    },
+
+    permissions(id: number): Promise<AssistantPermission[]> {
+      return call<AssistantPermission[]>(`/assistant/conversations/${id}/permission`)
+    },
+
+    decide(id: number, permissionId: string | null, allow: boolean): Promise<{ user: string; assistant: string; resumes: AssistantResume[]; permissions: AssistantPermission[] }> {
+      return call(`/assistant/conversations/${id}/permission`, "POST", { id: permissionId, allow })
+    },
+
+    form(id: number): Promise<AssistantQuestion[]> {
+      return call<AssistantQuestion[]>(`/assistant/conversations/${id}/form`)
     },
 
     fileUrl(id: number): string {
@@ -635,7 +651,12 @@ export const api = {
     },
 
     // GET /saved-resumes/{id}/file
-    async download(saved: SavedResume): Promise<void> {
+    // GET /saved-resumes/{id}/file: o arquivo, para mostrar na tela
+    async content(id: number): Promise<Blob> {
+      return (await request(`/saved-resumes/${id}/file`)).blob()
+    },
+
+    async download(saved: Pick<SavedResume, "id" | "file_name">): Promise<void> {
       const response = await request(`/saved-resumes/${saved.id}/file`)
       const url = URL.createObjectURL(await response.blob())
       const link = document.createElement("a")

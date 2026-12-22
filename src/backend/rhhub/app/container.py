@@ -15,6 +15,7 @@ from repository.aside import AsideManager
 from repository.cache import CacheManager
 from repository.database.manage import DatabaseManager
 from repository.vector import VectorManager
+from service.confirmations import PendingActions
 from service.execution import ExecutionGuard
 from service.search_history import SaveSearchService, SearchHistory
 from service import (AdminService, AnalyzeResumeService, AuthService, CandidateSearchService, CompanyAccess,
@@ -123,7 +124,9 @@ class Container:
                                                      self.vector.chat_vector_store, a.chat_file_aside)
         self.assistant_service = AssistantService(
             a.conversation_aside, a.chat_aside, a.chat_file_aside, self.chat_window, self.vector.chat_vector_store,
-            self.agent, self.producer.chat_publisher, self.cache, self.extractor, self.transcriber)
+            self.agent, self.producer.chat_publisher, self.cache, self.extractor, self.transcriber,
+            self.saved_resume_service, PendingActions(self.cache),
+            self.vacancy_service, self.vector.vacancy_vector_store, self.resume_service)
         self.resume_indexing_service = ResumeIndexingService(a.saved_resume_aside, self.extractor,
                                                              self.vector.resume_vector_store)
 

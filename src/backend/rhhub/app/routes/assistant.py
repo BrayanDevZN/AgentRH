@@ -55,6 +55,27 @@ async def send(id: str, actor: Actor, c: Container, text: str | None = Form(None
     return ndjson(c.assistant_service.stream(actor, turn), f"Assistente para {actor.email}")
 
 
+class PermissionRequest(BaseModel):
+    id: str | None = None  # sem id, vale para todos os pedidos
+    allow: bool
+
+
+@router.get("/conversations/{id}/permission")
+async def permissions(id: str, actor: Actor, c: Container):
+    return await c.assistant_service.permissions(actor, parse_id(id, "Conversa"))
+
+
+@router.post("/conversations/{id}/permission")
+async def decide(id: str, body: PermissionRequest, actor: Actor, c: Container):
+    """O clique em Permitir ou Não permitir."""
+    return await c.assistant_service.decide(actor, parse_id(id, "Conversa"), body.id, body.allow)
+
+
+@router.get("/conversations/{id}/form")
+async def form(id: str, actor: Actor, c: Container):
+    return await c.assistant_service.form(actor, parse_id(id, "Conversa"))
+
+
 @router.get("/files/{id}")
 async def download(id: str, actor: Actor, c: Container):
     file = await c.assistant_service.file(actor, parse_id(id, "Arquivo"))

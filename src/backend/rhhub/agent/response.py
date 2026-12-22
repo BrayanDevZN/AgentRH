@@ -31,7 +31,7 @@ log = _log.getChild("agent")
 RATE_LIMIT_RETRIES = 2  # o cliente da OpenAI repete 429 e erros transitórios respeitando o Retry-After
 NO_KEY = "sem-chave"  # o cliente exige um texto; servidores que não pedem chave ignoram
 MAX_ERROR_CHARS = 300
-MAX_TOOL_STEPS = 4  # quantas rodadas de ferramentas a IA pode fazer antes de ter que responder
+MAX_TOOL_STEPS = 8  # quantas rodadas de ferramentas a IA pode fazer antes de ter que responder
 FIXED_CHAT_RESPONSE = "Resposta fixa de teste do assistente."
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_FILE_CHARS = 20_000  # do arquivo, só isto vai para a IA
@@ -139,7 +139,8 @@ class Agent:
     async def converse(self, system_prompt: str, history: Sequence[BaseMessage]) -> AsyncIterator[ToolCalled | Answer]:
         """Conversa com a IA a partir de uma lista de mensagens (o contexto, terminando na mensagem da pessoa). Se a
         IA pedir uma ferramenta, ela roda e o resultado volta para a IA, até a resposta final (no máximo MAX_TOOL_STEPS
-        rodadas). Erro de uma ferramenta vai para a IA como texto, e a conversa continua."""
+        rodadas). Erro de uma ferramenta vai para a IA como texto, e a conversa continua. Se todas as ferramentas pedidas
+        forem `return_direct` e derem certo, o resultado delas é a resposta."""
         messages: list[BaseMessage] = [SystemMessage(content=system_prompt)] if system_prompt.strip() else []
         messages.extend(history)
         by_name = {tool.name: tool for tool in self.tools}
@@ -151,10 +152,18 @@ class Agent:
                 yield Answer(self._content(reply))
                 return
             messages.append(reply)
+            direct: list[str] = []  # resultados que já são a resposta, sem voltar para a IA
             for call in calls:
                 yield ToolCalled(call["name"])
-                messages.append(ToolMessage(content=await self._run_tool(by_name.get(call["name"]), call),
-                                            tool_call_id=call["id"]))
+                tool = by_name.get(call["name"])
+                result = await self._run_tool(tool, call)
+                if getattr(tool, "return_direct", False) and not result.startswith("Error:"):
+                    direct.append(result)
+                messages.append(ToolMessage(content=result, tool_call_id=call["id"]))
+            if len(direct) == len(calls) and all(text.strip() for text in direct):
+                log.info("%s: resposta direta da ferramenta", self.name)
+                yield Answer("\n\n".join(dict.fromkeys(direct)))  # o mesmo aviso não se repete
+                return
         log.warning("%s: limite de %d rodadas de ferramentas: pedindo a resposta final", self.name, MAX_TOOL_STEPS)
         yield Answer(self._content(await self._call(self.chat, messages)))
 

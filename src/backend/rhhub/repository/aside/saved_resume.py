@@ -1,4 +1,4 @@
-"""Tabela saved_resumes. O arquivo do currículo nunca vai para o cache."""
+"""Tabela saved_resumes. O arquivo e o texto do currículo nunca vão para o cache."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from .base import BaseAside
 class SavedResumeAside(BaseAside):
     table = "saved_resume"
     model = SavedResume
-    exclude = ("file",)
+    exclude = ("file", "pages")
     cascade = ("cache:vacancy_invitation:",)  # o convite perde a referência ao currículo apagado
 
     async def find_by_user(self, user_id: int) -> list[SavedResume]:
@@ -32,11 +32,20 @@ class SavedResumeAside(BaseAside):
         """Sem cache: é o arquivo inteiro."""
         return await self.ops.find_file(id_)
 
+    async def find_source(self, id_: int) -> tuple[str | None, str | None] | None:
+        """Sem cache: é o conteúdo do currículo."""
+        return await self.ops.find_source(id_)
+
     async def create(self, saved: SavedResume) -> SavedResume:
         return await self._create(lambda: self.ops.create(saved))
 
     async def rename(self, id_: int, title: str) -> SavedResume:
         return await self._mutate(lambda: self.ops.rename(id_, title), also=self.cascade)
+
+    async def replace_file(self, id_: int, content: bytes, file_name: str, content_type: str,
+                           pages: str | None = None, color: str | None = None) -> SavedResume:
+        return await self._mutate(lambda: self.ops.replace_file(id_, content, file_name, content_type, pages, color),
+                                  also=self.cascade)
 
     async def delete_by_id(self, id_: int) -> bool:
         return await self._mutate(lambda: self.ops.delete_by_id(id_), also=self.cascade)

@@ -21,7 +21,14 @@ from repository.database.models import Chat, ChatFile, ChatType, Conversation, U
 from utils.audio import MAX_AUDIO_BYTES, detect_audio
 
 from . import rules
-from .tools import read_file_tool, search_memory_tool
+from .forms import QuestionForms
+from .application_actions import run_application_action
+from .results import ResultMemory
+from .resume_actions import run_resume_action
+from .vacancy_actions import run_vacancy_action
+from .subagents import application_agent_tool, resume_agent_tool, vacancy_agent_tool
+from .tools import app_help_tool, ask_user_tool, read_file_tool, read_results_tool, search_memory_tool
+from .tools.ask import INTRO as CARD_INTRO
 
 log = _log.getChild("service.assistant")
 
@@ -32,6 +39,8 @@ MAX_STORED_TEXT = 200_000  # do texto extraído de cada arquivo
 INLINE_FILE_CHARS = 20_000  # do arquivo anexado na mensagem atual, isto vai direto para a IA
 MAX_IMAGES = 2  # imagens (da mensagem atual e da janela) que vão em base64 por resposta
 FILES_LISTED = 30
+CARD_ANSWERED = ("\n\nTHE USER HAS JUST ANSWERED YOUR CARD. Do now what was asked, with what you have: do not ask anything "
+                 "else. Leave out the sections with no answer.")
 RATE_PER_MINUTE = 20
 TITLE_CHARS = 60
 
@@ -66,10 +75,16 @@ def _file_name(raw: str | None) -> str:
 
 class AssistantService:
     def __init__(self, conversation_aside, chat_aside, file_aside, window, store, agent, publisher, cache, extractor,
-                 transcriber):
+                 transcriber, saved_resumes=None, pending=None,
+                 vacancies=None, vacancy_store=None, applications=None):
         self.conversations, self.chats, self.files = conversation_aside, chat_aside, file_aside
         self.window, self.store, self.agent, self.publisher = window, store, agent, publisher
         self.cache, self.extractor, self.transcriber = cache, extractor, transcriber
+        self.saved_resumes, self.pending = saved_resumes, pending
+        self.forms = QuestionForms(cache)
+        self.results = ResultMemory(cache)
+        self.vacancies, self.vacancy_store = vacancies, vacancy_store
+        self.applications = applications
 
     # ---------------------------------------------------------------- conversas
     async def _own(self, actor: User, conversation_id: int) -> Conversation:
@@ -99,6 +114,7 @@ class AssistantService:
         await self._own(actor, conversation_id)
         await self.conversations.delete_by_id(conversation_id)
         await self.window.clear(conversation_id)
+        await self.results.clear(conversation_id)
         try:
             await self.store.delete_conversation(conversation_id)
         except Exception as e:  # noqa: BLE001 - o reconcile do consumer tira o que sobrar
@@ -179,7 +195,36 @@ class AssistantService:
         window = await self.window.get(conversation.id)
         tools = [search_memory_tool(self.store, actor.id, conversation.id, window),
                  read_file_tool(self.files, conversation.id)]
-        system = await self._system(conversation.id)
+        seen: list[dict] = []  # id e resumo do que as ferramentas trouxeram nesta resposta
+        changed: list[dict] = []  # currículos criados ou atualizados nesta resposta
+        form: list[dict] = []  # o cartão de perguntas desta resposta
+        answered = bool(window) and window[-1]["assistant"] == CARD_INTRO  # nunca dois cartões seguidos
+        if self.saved_resumes is not None and self.pending is not None:
+            await self.forms.clear(conversation.id)
+            tools.append(read_results_tool(self.results, conversation.id))
+            if not answered:
+                tools.append(ask_user_tool(form))
+            await self.pending.take(conversation.id)  # uma mensagem nova descarta o pedido que ficou sem resposta
+            tools.append(app_help_tool(actor, self.vacancies.access if self.vacancies else None, changed))
+            requested: list[dict] = []  # pedidos de permissão dos subagentes nesta resposta
+            tools.append(resume_agent_tool(self.agent, self.saved_resumes, self.pending, actor, conversation.id,
+                                           changed, turn.text or turn.transcript or "",
+                                           None if answered else form, requested, seen))
+            if self.vacancies is not None:
+                tools.append(vacancy_agent_tool(self.agent, self.vacancies, self.vacancy_store, self.pending, actor,
+                                                conversation.id, requested, turn.text or turn.transcript or "",
+                                                None if answered else form,
+                                                # a empresa pode ter sido dita na mensagem anterior (antes do cartão)
+                                                " ".join([window[-1]["user"] if window else "",
+                                                          turn.text or turn.transcript or ""]),
+                                                changed, seen))
+            if self.vacancies is not None and self.applications is not None:
+                tools.append(application_agent_tool(
+                    self.agent, self.applications, self.vacancies, self.vacancy_store, self.saved_resumes,
+                    self.pending, actor, conversation.id, requested, turn.text or turn.transcript or "",
+                    None if answered else form,
+                    " ".join([window[-1]["user"] if window else "", turn.text or turn.transcript or ""]), seen))
+        system = await self._system(conversation.id) + (CARD_ANSWERED if answered else "")
         history = await self._history(window, reserved=1 if turn.image else 0)
         answer = None
         try:
@@ -192,20 +237,85 @@ class AssistantService:
             await self._discard(turn.file)  # sem resposta, o anexo não fica solto
             raise
 
+        await self.results.add(conversation.id, seen)
+        if form:
+            await self.forms.put(conversation.id, form)
         info = [{"id": turn.file.id, "name": turn.file.file_name, "type": turn.file.type.value}] if turn.file else []
         first = not window and await self.chats.count_by_conversation(conversation.id) == 0
         await self.window.push(conversation.id, turn.stored, answer, info)
         try:
             await self.publisher.publish(conversation.id, actor.id, turn.stored, answer, turn.type.value,
-                                         [turn.file.id] if turn.file else [])
+                                         [turn.file.id] if turn.file else [],
+                                         **({"resumes": changed} if changed else {}))
         except Exception as e:  # noqa: BLE001 - a resposta já foi dada; fica só na janela
             log.error("Troca da conversa %s não foi para o Kafka: %r", conversation.id, e)
         if first and conversation.name == DEFAULT_NAME:
             title = " ".join((turn.text or turn.transcript or turn.file.file_name).split())[:TITLE_CHARS]
             await self.conversations.rename(conversation.id, title)
             yield {"type": "renamed", "id": conversation.id, "name": title}
-        yield {"type": "answer", "text": answer, "file": info[0] if info else None, "transcript": turn.transcript}
+        yield {"type": "answer", "text": answer, "file": info[0] if info else None, "transcript": turn.transcript,
+               "resumes": changed, "permissions": await self._permissions(conversation.id), "form": form}
         yield {"type": "done"}
+
+    # ---------------------------------------------------------------- permissão
+    async def _permissions(self, conversation_id: int) -> list[dict]:
+        actions = await self.pending.peek(conversation_id) if self.pending is not None else []
+        return [{"id": a["id"], "message": a["message"]} for a in actions]
+
+    async def permissions(self, actor: User, conversation_id: int) -> list[dict]:
+        """Os pedidos esperando resposta (para a tela mostrar de novo depois de recarregar)."""
+        await self._own(actor, conversation_id)
+        return await self._permissions(conversation_id)
+
+    async def decide(self, actor: User, conversation_id: int, permission_id: str | None, allow: bool) -> dict:
+        """O clique em Permitir ou Não permitir; sem `permission_id`, vale para todos. Executa sem passar pela IA e
+        registra a troca na conversa."""
+        await self._own(actor, conversation_id)
+        waiting = await self.pending.take(conversation_id)
+        chosen = [a for a in waiting if permission_id is None or a["id"] == permission_id]
+        rest = [a for a in waiting if a not in chosen]
+        if rest:
+            await self.pending.put(conversation_id, rest)
+        if not chosen:
+            log.warning("Conversa %s: resposta a um pedido que não está mais esperando", conversation_id)
+            raise ex.Conflict("Esse pedido expirou. Peça a alteração de novo.")
+
+        lines: list[str] = []
+        changed: list[dict] = []
+        for action in chosen:
+            if not allow:
+                lines.append(f"Não alterei: {action['message']}")
+                continue
+            try:
+                if action.get("domain") == "application":
+                    text, resumes = await run_application_action(self.applications, actor, action)
+                elif action.get("domain") == "vacancy":
+                    text, resumes = await run_vacancy_action(self.vacancies, actor, action)
+                else:
+                    text, resumes = await run_resume_action(self.saved_resumes, actor, action)
+                lines.append(text)
+                changed.extend(resumes)
+            except ex.AppException as e:  # uma que falha não impede as outras
+                log.warning("Conversa %s: %s de %s falhou: %s", conversation_id, action["action"], action["title"],
+                            e.message)
+                lines.append(f"Não consegui alterar **{action['title']}**: {e.message}")
+        answer = "\n\n".join(lines)
+        user = ("Permitir" if allow else "Não permitir") + (" todos" if len(chosen) > 1 else "")
+        log.info("Conversa %s: %s %s %d ação(ões)", conversation_id, actor.email,
+                 "permitiu" if allow else "recusou", len(chosen))
+        await self.window.push(conversation_id, user, answer, [])
+        try:
+            await self.publisher.publish(conversation_id, actor.id, user, answer, ChatType.TEXT.value, [],
+                                         **({"resumes": changed} if changed else {}))
+        except Exception as e:  # noqa: BLE001 - a ação já foi feita; fica só na janela
+            log.error("Permissão da conversa %s não foi para o Kafka: %r", conversation_id, e)
+        return {"user": user, "assistant": answer, "resumes": changed,
+                "permissions": await self._permissions(conversation_id)}
+
+    async def form(self, actor: User, conversation_id: int) -> list[dict]:
+        """O cartão de perguntas esperando resposta."""
+        await self._own(actor, conversation_id)
+        return await self.forms.get(conversation_id)
 
     # ---------------------------------------------------------------- contexto
     async def _system(self, conversation_id: int) -> str:

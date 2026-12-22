@@ -20,4 +20,5 @@ class Chat(Base):
                                            server_default=ChatType.TEXT.value)  # o que a pessoa mandou
     user_message: Mapped[str] = mapped_column(Text)
     assistant_message: Mapped[str] = mapped_column(Text)
+    resumes: Mapped[str | None] = mapped_column(Text)  # JSON dos currículos criados ou atualizados nesta troca
     created_at: Mapped[datetime] = created_at()

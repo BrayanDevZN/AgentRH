@@ -91,6 +91,23 @@ class VacancyService:
             await self.access.require(actor, vacancy.company_id, CompanyPermission.VACANCIES,
                                       "Você não pode gerenciar as vagas dessa empresa.")
 
+    async def manageable(self, actor: User, id_: int) -> Vacancy:
+        """A vaga, se a pessoa pode alterá-la; senão Forbidden."""
+        vacancy = await self.find(id_)
+        await self._authorize(actor, vacancy)
+        return vacancy
+
+    async def can_manage(self, actor: User, vacancy: Vacancy) -> bool:
+        if vacancy.company_id is None:
+            return actor.is_admin
+        return await self.access.can(actor, vacancy.company_id, CompanyPermission.VACANCIES)
+
+    async def my_companies(self, actor: User) -> list:
+        """As empresas em que a pessoa é membro com permissão de vagas."""
+        ids = await self.access.company_ids_with(actor, CompanyPermission.VACANCIES)
+        found = [await self.companies.find_by_id(i) for i in sorted(ids)]
+        return [company for company in found if company is not None]
+
     async def find(self, id_: int) -> Vacancy:
         vacancy = await self.vacancies.find_by_id(id_)
         if vacancy is None:

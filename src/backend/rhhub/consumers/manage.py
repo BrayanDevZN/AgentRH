@@ -9,8 +9,8 @@ from logs import log as _log
 from topics import KafkaTopics
 
 from .consumer import TopicConsumer
-from .messages import (parse_analysis, parse_chat, parse_chat_vector, parse_email, parse_resume_vector, parse_search,
-                       parse_vacancy_vector)
+from .messages import (parse_analysis, parse_chat, parse_chat_resumes, parse_chat_vector, parse_email, parse_resume_vector,
+                       parse_search, parse_vacancy_vector)
 
 log = _log.getChild("consumers.manage")
 
@@ -53,7 +53,7 @@ class ConsumerManager:
             await save_search.execute(*parse_search(payload))
 
         async def on_chat(payload: str) -> None:
-            await save_chat.execute(*parse_chat(payload))
+            await save_chat.execute(*parse_chat(payload), resumes=parse_chat_resumes(payload))
 
         async def on_chat_vector(payload: str) -> None:
             action, chat_id = parse_chat_vector(payload)

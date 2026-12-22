@@ -11,7 +11,7 @@ from ..models import SavedResume
 from .base import BaseOperations
 from .logged import operation
 
-WITHOUT_FILE = defer(SavedResume.file)
+WITHOUT_FILE = (defer(SavedResume.file), defer(SavedResume.pages))  # o conteúdo não vai nas consultas
 
 
 class SavedResumeOperations(BaseOperations):
@@ -23,14 +23,14 @@ class SavedResumeOperations(BaseOperations):
     @operation()
     async def find_by_user(self, user_id: int) -> list[SavedResume]:
         async with self.begin() as session:
-            query = select(SavedResume).options(WITHOUT_FILE).where(SavedResume.user_id == user_id) \
+            query = select(SavedResume).options(*WITHOUT_FILE).where(SavedResume.user_id == user_id) \
                 .order_by(SavedResume.created_at.desc(), SavedResume.id.desc())
             return list((await session.execute(query)).scalars().all())
 
     @operation()
     async def find_by_id(self, id_: int) -> SavedResume | None:
         async with self.begin() as session:
-            query = select(SavedResume).options(WITHOUT_FILE).where(SavedResume.id == id_)
+            query = select(SavedResume).options(*WITHOUT_FILE).where(SavedResume.id == id_)
             return (await session.execute(query)).scalar_one_or_none()
 
     @operation()
@@ -43,11 +43,19 @@ class SavedResumeOperations(BaseOperations):
         return None if row is None else (row.file, row.file_name, row.content_type)
 
     @operation()
+    async def find_source(self, id_: int) -> tuple[str | None, str | None] | None:
+        """(JSON das páginas, cor) ou None."""
+        async with self.begin() as session:
+            query = select(SavedResume.pages, SavedResume.color).where(SavedResume.id == id_)
+            row = (await session.execute(query)).first()
+        return None if row is None else (row.pages, row.color)
+
+    @operation()
     async def find_by_ids(self, ids: list[int]) -> list[SavedResume]:
         if not ids:
             return []
         async with self.begin() as session:
-            query = select(SavedResume).options(WITHOUT_FILE).where(SavedResume.id.in_(ids))
+            query = select(SavedResume).options(*WITHOUT_FILE).where(SavedResume.id.in_(ids))
             return list((await session.execute(query)).scalars().all())
 
     @operation()
@@ -77,12 +85,29 @@ class SavedResumeOperations(BaseOperations):
     async def rename(self, id_: int, title: str) -> SavedResume:
         async with self.begin() as session:
             saved = (await session.execute(
-                select(SavedResume).options(WITHOUT_FILE).where(SavedResume.id == id_))).scalar_one_or_none()
+                select(SavedResume).options(*WITHOUT_FILE).where(SavedResume.id == id_))).scalar_one_or_none()
             if saved is None:
                 self.log.warning("Renomear currículo inexistente: id=%s", id_)
                 raise ex.NotFound(self.not_found_message)
             saved.title = title
         self.log.info("Currículo %s renomeado para %r", id_, title)
+        return saved
+
+    @operation()
+    async def replace_file(self, id_: int, content: bytes, file_name: str, content_type: str,
+                           pages: str | None = None, color: str | None = None) -> SavedResume:
+        if not content:
+            self.log.warning("Troca de arquivo vazio recusada: id=%s", id_)
+            raise ex.Invalid("O arquivo do currículo está vazio")
+        async with self.begin() as session:
+            saved = (await session.execute(
+                select(SavedResume).options(*WITHOUT_FILE).where(SavedResume.id == id_))).scalar_one_or_none()
+            if saved is None:
+                self.log.warning("Trocar o arquivo de currículo inexistente: id=%s", id_)
+                raise ex.NotFound(self.not_found_message)
+            saved.file, saved.file_name, saved.content_type = content, file_name, content_type
+            saved.pages, saved.color = pages, color
+        self.log.info("Arquivo do currículo %s trocado (%d bytes)", id_, len(content))
         return saved
 
     @operation()

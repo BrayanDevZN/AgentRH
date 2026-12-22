@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from datetime import datetime, timezone
 
 from repository.database.models import Notification, Resume, User
@@ -124,4 +126,5 @@ def chat_file_view(f) -> dict:
 
 def chat_view(chat, files) -> dict:
     return {"id": chat.id, "type": chat.type.value, "user": chat.user_message, "assistant": chat.assistant_message,
-            "files": [chat_file_view(f) for f in files], "created_at": iso(chat.created_at)}
+            "files": [chat_file_view(f) for f in files], "resumes": json.loads(chat.resumes or "[]"),
+            "created_at": iso(chat.created_at)}

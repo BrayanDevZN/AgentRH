@@ -35,9 +35,9 @@ type NavItem = { to: string; label: string; icon: LucideIcon }
 
 const NAV: NavItem[] = [
   { to: "/", label: "Visão geral", icon: LayoutDashboardIcon },
+  { to: "/assistente", label: "Assistente", icon: SparkleIcon },
   { to: "/vagas", label: "Explorar vagas", icon: BriefcaseBusinessIcon },
   { to: "/recomendacoes", label: "Vagas para você", icon: SparklesIcon },
-  { to: "/assistente", label: "Assistente", icon: SparkleIcon },
   { to: "/empresas", label: "Empresas", icon: Building2Icon },
   { to: "/curriculos", label: "Meus currículos", icon: FilesIcon },
   { to: "/convites", label: "Convites", icon: MailIcon },

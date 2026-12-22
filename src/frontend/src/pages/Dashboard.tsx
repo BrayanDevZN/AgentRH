@@ -1,16 +1,17 @@
 import { Safe3D } from "@/components/Safe3D"
-import { Link } from "react-router-dom"
+import { Link, useNavigate } from "react-router-dom"
 import {
   ArrowRightIcon, BriefcaseBusinessIcon, CheckCircle2Icon, ChevronRightIcon, Clock3Icon, FileTextIcon,
-  LightbulbIcon, SearchIcon, SparklesIcon, type LucideIcon,
+  LightbulbIcon, SearchIcon, SendIcon, SparkleIcon, SparklesIcon, UserSearchIcon, type LucideIcon,
 } from "lucide-react"
-import { lazy, Suspense } from "react"
+import { lazy, Suspense, useState, type FormEvent } from "react"
 import { CountUp } from "@/components/CountUp"
 import { PageHeader } from "@/components/PageHeader"
 import { StreamingText } from "@/components/StreamingText"
 import { StatusBadge } from "@/components/StatusBadge"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Separator } from "@/components/ui/separator"
@@ -54,6 +55,88 @@ const STATUS_BARS: { status: ResumeStatus; label: string; bar: string; dot: stri
   { status: "recuse", label: "Não aprovadas", bar: "bg-destructive", dot: "bg-destructive" },
 ]
 
+/** O destaque da home: pergunta ao assistente sem sair daqui (a conversa abre já com a mensagem enviada). */
+function AssistantHero({ manages }: { manages: boolean }) {
+  const navigate = useNavigate()
+  const [prompt, setPrompt] = useState("")
+  const ask = (value: string) => navigate("/assistente", { state: { prompt: value } })
+  const suggestions = [
+    "Busca vagas de desenvolvedor pra mim",
+    "Cria um currículo pra mim",
+    "Quais são minhas candidaturas?",
+    ...(manages ? ["Cria uma vaga na minha empresa"] : []),
+  ]
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    if (prompt.trim()) ask(prompt.trim())
+  }
+
+  return (
+    <Card className="glow-border border-0 bg-card/60">
+      <Safe3D>
+        <Suspense fallback={null}>
+          <Scene3D compact className="pointer-events-none absolute inset-y-0 right-0 hidden w-2/5 motion-reduce:hidden lg:block" />
+        </Suspense>
+      </Safe3D>
+      <CardContent className="relative z-10 flex flex-col gap-4 py-2 lg:max-w-[62%]">
+        <Badge variant="secondary" className="w-fit">
+          <SparkleIcon data-icon="inline-start" /> Assistente com IA
+        </Badge>
+        <h2 className="text-gradient w-fit pb-1 text-3xl font-semibold tracking-tight text-balance">O que vamos fazer hoje?</h2>
+        <p className="min-h-10 text-sm text-muted-foreground">
+          <StreamingText
+            texts={[
+              "Peça um currículo e receba o PDF na conversa…",
+              "Procure vagas e candidate-se direto pelo cartão…",
+              "Acompanhe suas candidaturas perguntando em uma frase…",
+            ]}
+          />
+        </p>
+        <form onSubmit={submit} className="flex items-center gap-2">
+          <Input
+            value={prompt}
+            maxLength={4000}
+            onChange={(e) => setPrompt(e.target.value)}
+            placeholder="Pergunte ao assistente…"
+            aria-label="Pergunte ao assistente"
+            className="h-11 flex-1 bg-background"
+          />
+          <Button type="submit" size="icon" className="size-11" aria-label="Enviar" disabled={!prompt.trim()}>
+            <SendIcon />
+          </Button>
+        </form>
+        <div className="flex flex-wrap gap-2">
+          {suggestions.map((text) => (
+            <Button key={text} type="button" variant="outline" size="sm" className="rounded-full" onClick={() => ask(text)}>
+              {text}
+            </Button>
+          ))}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+function Shortcut({ to, title, text, icon: Icon }: { to: string; title: string; text: string; icon: LucideIcon }) {
+  return (
+    <Link to={to} className="group rounded-xl focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+      <Card size="sm" data-tilt className="h-full">
+        <CardHeader>
+          <span className="bg-brand mb-1 flex size-10 items-center justify-center rounded-xl text-primary-foreground shadow-[0_8px_20px_-8px_var(--glow)]">
+            <Icon className="size-5" />
+          </span>
+          <CardTitle className="flex items-center gap-1">
+            {title}
+            <ArrowRightIcon className="size-4 opacity-0 transition-opacity group-hover:opacity-100" />
+          </CardTitle>
+          <CardDescription>{text}</CardDescription>
+        </CardHeader>
+      </Card>
+    </Link>
+  )
+}
+
 export default function Dashboard() {
   const user = useCurrentUser()
   const isAdmin = user.role === "admin"
@@ -67,6 +150,10 @@ export default function Dashboard() {
     },
     { pollMs: 2000, shouldPoll: (d) => d.resumes.some((r) => r.status === "pending") },
   )
+
+  // admin, ou quem tem permissão em alguma empresa: ganha os atalhos de quem contrata
+  const { data: companies } = useQuery(async () => api.companies.mine())
+  const can = (permission: string) => isAdmin || !!companies?.some((c) => c.my_permissions?.some((p) => p === permission))
 
   const resumes = data?.resumes ?? []
   const recent = [...resumes].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 4)
@@ -88,36 +175,16 @@ export default function Dashboard() {
         }
       />
 
-      <Card className="glow-border min-h-64 border-0 bg-card/60">
-        <Safe3D>
-          <Suspense fallback={null}>
-            <Scene3D compact className="pointer-events-none absolute inset-y-0 right-0 hidden w-1/2 motion-reduce:hidden sm:block" />
-          </Suspense>
-        </Safe3D>
-        <CardContent className="relative z-10 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex max-w-xl flex-col gap-3">
-            <Badge variant="secondary" className="w-fit">
-              <SparklesIcon data-icon="inline-start" /> Triagem com IA
-            </Badge>
-            <h2 className="text-gradient w-fit pb-1 text-3xl font-semibold tracking-tight text-balance">
-              {isAdmin ? "Encontre os melhores talentos." : "Sua próxima grande oportunidade está aqui."}
-            </h2>
-            <p className="min-h-10 max-w-md text-sm text-muted-foreground">
-              <StreamingText
-                texts={
-                  isAdmin
-                    ? ["Lendo currículos e comparando com a vaga…", "Pontuando requisitos, um a um…", "Resultado pronto: veja quem avança de etapa."]
-                    : ["Enviando seu currículo para a análise…", "A IA compara suas experiências com a vaga…", "Você recebe o resultado por e-mail."]
-                }
-              />
-            </p>
-          </div>
-          <Button size="lg" render={<Link to="/vagas" />}>
-            {isAdmin ? "Gerenciar oportunidades" : "Encontrar minha vaga"}
-            <ArrowRightIcon data-icon="inline-end" />
-          </Button>
-        </CardContent>
-      </Card>
+      <AssistantHero manages={can("vacancies")} />
+
+      <section aria-label="Buscas" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <Shortcut to="/recomendacoes" icon={SparklesIcon} title="Vagas para você" text="A IA compara seu currículo com as vagas abertas." />
+        <Shortcut to="/vagas" icon={SearchIcon} title="Explorar vagas" text="Navegue por todas as oportunidades publicadas." />
+        {can("resumes") && (
+          <Shortcut to="/buscar-candidatos" icon={UserSearchIcon} title="Buscar candidatos" text="Encontre os currículos que combinam com a vaga." />
+        )}
+        <Shortcut to="/assistente" icon={SparkleIcon} title="Assistente" text="Currículos, vagas e candidaturas em uma conversa." />
+      </section>
 
       <section aria-label="Indicadores da plataforma" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard label="Vagas disponíveis" count={data?.vacancies.length} icon={BriefcaseBusinessIcon} caption="Oportunidades publicadas" />

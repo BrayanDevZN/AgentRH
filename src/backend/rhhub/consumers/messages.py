@@ -109,3 +109,24 @@ def parse_chat(payload: str) -> tuple[int, int, str, str, ChatType, list[int]]:
     file_ids = [_int(i, what) for i in raw_ids]
     return (_int(data["conversationId"], what), _int(data["userId"], what), data["user"], data["assistant"], type_,
             file_ids)
+
+
+def _card_extra(card: dict) -> dict:
+    """Os outros cartões da conversa: vaga encontrada ou atalho para uma tela (sempre um caminho do próprio app)."""
+    if card.get("kind") == "vacancy":
+        return {"kind": "vacancy"}
+    path = card.get("path")
+    if card.get("kind") == "page" and isinstance(path, str) and path.startswith("/") and not path.startswith("//"):
+        return {"kind": "page", "path": path}
+    return {}
+
+
+def parse_chat_resumes(payload: str) -> list[dict]:
+    """Os currículos da troca: "resumes": [{"id": 1, "title": "Backend"}]. Sem o campo, nenhum."""
+    what = "Mensagem de chat"
+    data = _load(payload, what)
+    raw = (data.get("resumes") if isinstance(data, dict) else None) or []
+    if not isinstance(raw, list) or not all(isinstance(r, dict) and isinstance(r.get("title"), str) for r in raw):
+        raise ex.Invalid(f"{what} com currículos inválidos")
+    return [{"id": _int(r.get("id"), what), "title": r["title"],
+             **_card_extra(r)} for r in raw]

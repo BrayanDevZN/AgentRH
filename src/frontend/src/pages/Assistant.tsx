@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
+import { useLocation, useNavigate } from "react-router-dom"
 import { FileTextIcon, MicIcon, MoreHorizontalIcon, PaperclipIcon, PencilIcon, PlusIcon, SendIcon, SparkleIcon, Trash2Icon, XIcon } from "lucide-react"
 import { cn } from "cn"
 import { Markdown } from "@/components/Markdown"
+import { PageCard } from "@/components/PageCard"
 import { PageHeader } from "@/components/PageHeader"
+import { ANSWERS_MARK, QuestionCard } from "@/components/QuestionCard"
+import { VacancyCard } from "@/components/VacancyCard"
+import { ResumeCard, ResumePanel } from "@/components/ResumePanel"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,7 +28,8 @@ import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
 import { api, errorMessage } from "@/lib/api"
-import type { AssistantFile, AssistantMessage, Conversation } from "@/lib/types"
+import { dropChat, EMPTY_CHAT, getChat, lastChat, patchChat, rememberChat, useChats, type Item } from "@/lib/chat-store"
+import type { AssistantFile, AssistantMessage, AssistantResume, Conversation } from "@/lib/types"
 
 const ACCEPT =
   ".pdf,.docx,image/jpeg,image/png,image/webp,image/gif,audio/webm,audio/ogg,audio/wav,audio/mpeg,audio/mp4,audio/flac,.mp3,.m4a,.wav,.ogg,.webm,.flac"
@@ -32,24 +38,19 @@ const RECORD_TYPES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audi
 const TOOL_LABEL: Record<string, string> = {
   search_memory: "Procurando na memória da conversa…",
   read_file: "Lendo o arquivo…",
+  resume_agent: "Trabalhando no currículo…",
+  vacancy_agent: "Trabalhando nas vagas…",
+  app_help: "Consultando o manual…",
+  read_previous_results: "Relembrando os resultados…",
+  application_agent: "Vendo suas candidaturas…",
 }
 
 function clock(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
 }
 
-/** Uma troca na tela: a mensagem da pessoa e a resposta (ou o estado enquanto a IA trabalha). */
-type Item = {
-  key: string
-  user: string
-  files: AssistantFile[]
-  assistant?: string
-  status?: string
-  failed?: boolean
-}
-
 function toItem(m: AssistantMessage): Item {
-  return { key: `m${m.id}`, user: m.user, files: m.files, assistant: m.assistant }
+  return { key: `m${m.id}`, user: m.user, files: m.files, resumes: m.resumes, assistant: m.assistant }
 }
 
 /** O texto da troca guarda "[arquivo: nome]" para o histórico; na tela o anexo aparece como cartão. */
@@ -89,7 +90,7 @@ function FileChip({ file }: { file: AssistantFile }) {
   )
 }
 
-function Bubble({ item }: { item: Item }) {
+function Bubble({ item, onOpen }: { item: Item; onOpen: (r: AssistantResume) => void }) {
   const user = withoutMarker(item.user, item.files)
   return (
     <div className="flex flex-col gap-3">
@@ -97,7 +98,9 @@ function Bubble({ item }: { item: Item }) {
         {item.files.map((f) => (
           <FileChip key={f.id} file={f} />
         ))}
-        {user && (
+        {user.startsWith(ANSWERS_MARK) ? (
+          <p className="rounded-full border bg-muted px-3 py-1.5 text-xs text-muted-foreground">Questionário enviado</p>
+        ) : user && (
           <p className="max-w-[85%] rounded-2xl rounded-br-sm bg-primary px-3.5 py-2 text-sm whitespace-pre-wrap text-primary-foreground">
             {user}
           </p>
@@ -110,6 +113,17 @@ function Bubble({ item }: { item: Item }) {
         {item.assistant ? (
           <div className={cn("min-w-0 max-w-[85%]", item.failed && "text-destructive")}>
             {item.failed ? <p className="text-sm leading-relaxed">{item.assistant}</p> : <Markdown text={item.assistant} />}
+            {item.resumes?.map((r) => (
+              <div key={`${r.kind ?? "resume"}-${r.id}`} className="mt-2">
+                {r.kind === "page" && r.path ? (
+                  <PageCard title={r.title} path={r.path} />
+                ) : r.kind === "vacancy" ? (
+                  <VacancyCard id={r.id} title={r.title} />
+                ) : (
+                  <ResumeCard resume={r} onOpen={onOpen} />
+                )}
+              </div>
+            ))}
           </div>
         ) : (
           <p className="flex items-center gap-2 pt-1 text-sm text-muted-foreground">
@@ -165,22 +179,28 @@ function RenameDialog({ conversation, onClose, onDone }: { conversation: Convers
 export default function Assistant() {
   const [conversations, setConversations] = useState<Conversation[] | null>(null)
   const [selected, setSelected] = useState<number | null>(null)
-  const [items, setItems] = useState<Item[] | null>(null)
+  const location = useLocation()
+  const navigate = useNavigate()
+  // mensagem digitada na home: vai numa conversa nova
+  const fromHome = useRef((location.state as { prompt?: string } | null)?.prompt?.trim() || null)
+  const homeChat = useRef<number | null>(null)
+  const chats = useChats()
+  const chat = (selected === null ? undefined : chats.get(selected)) ?? EMPTY_CHAT
+  const { items, busy, deciding, permissions, questions, answered } = chat
   const [text, setText] = useState("")
   const [file, setFile] = useState<File | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [preview, setPreview] = useState<AssistantResume | null>(null)
   const [renaming, setRenaming] = useState<Conversation | null>(null)
   const [deleting, setDeleting] = useState<Conversation | null>(null)
   const bottom = useRef<HTMLDivElement>(null)
   const picker = useRef<HTMLInputElement>(null)
-  const abort = useRef<AbortController | null>(null)
   const [recording, setRecording] = useState(false)
   const [seconds, setSeconds] = useState(0)
   const recorder = useRef<MediaRecorder | null>(null)
   const timer = useRef<number | null>(null)
   const keep = useRef(true) // false: a gravação foi cancelada e não vira anexo
   const sendAfter = useRef(false) // true: ao parar, a gravação já é enviada (como no WhatsApp)
-  const sendRef = useRef<(event?: FormEvent, audio?: File) => Promise<void>>(async () => {})
+  const sendRef = useRef<(event?: FormEvent, audio?: File, answers?: string) => Promise<void>>(async () => {})
   const meter = useRef<{ context: AudioContext; timer: number } | null>(null)
   const [levels, setLevels] = useState<number[]>([])
 
@@ -262,42 +282,63 @@ export default function Assistant() {
   useEffect(() => {
     api.assistant
       .conversations()
-      .then((list) => {
-        setConversations(list)
-        setSelected(list[0]?.id ?? null)
+      .then(async (list) => {
+        if (!fromHome.current) {
+          setConversations(list)
+          setSelected(list.find((c) => c.id === lastChat())?.id ?? list[0]?.id ?? null)
+          return
+        }
+        if (homeChat.current !== null) return // já está sendo criada
+        homeChat.current = 0
+        navigate(".", { replace: true, state: null }) // recarregar a página não reenvia
+        const created = await api.assistant.create()
+        homeChat.current = created.id
+        setConversations([created, ...list])
+        setSelected(created.id)
       })
       .catch((error) => {
         setConversations([])
         toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
       })
-    return () => {
-      abort.current?.abort()
-      stopRecording(false)
-    }
+    return () => stopRecording(false) // o envio em andamento continua
   }, [stopRecording])
 
   useEffect(() => {
-    abort.current?.abort()
     stopRecording(false)
-    setBusy(false)
     setFile(null)
-    setItems(null)
+    setPreview(null)
     if (selected === null) return
-    let current = true
-    api.assistant
-      .messages(selected)
-      .then((list) => current && setItems(list.map(toItem)))
-      .catch((error) => {
-        if (current) toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
-      })
-    return () => {
-      current = false
+    const id = selected
+    rememberChat(id)
+    const cached = getChat(id)
+    if (cached.busy || cached.deciding) return
+    if (!cached.live) {
+      api.assistant
+        .messages(id)
+        .then((list) => !getChat(id).live && patchChat(id, { items: list.map(toItem) }))
+        .catch((error) => {
+          if (!getChat(id).live) patchChat(id, { items: [] })
+          toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
+        })
     }
+    api.assistant
+      .permissions(id)
+      .then((waiting) => !getChat(id).busy && patchChat(id, { permissions: waiting }))
+      .catch(() => undefined) // o erro da conversa já aparece na carga das mensagens
+    api.assistant
+      .form(id)
+      .then((waiting) => !getChat(id).busy && patchChat(id, { questions: waiting }))
+      .catch(() => undefined)
   }, [selected, stopRecording])
+
+  // a prévia aberta de um currículo que acabou de mudar é recarregada
+  useEffect(() => {
+    if (answered) setPreview((open) => answered.find((r) => !r.kind && r.id === open?.id) ?? open)
+  }, [answered])
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: "smooth", block: "end" })
-  }, [items])
+  }, [items, permissions, questions])
 
   async function newConversation() {
     try {
@@ -315,6 +356,7 @@ export default function Assistant() {
     setDeleting(null)
     try {
       await api.assistant.remove(target.id)
+      dropChat(target.id)
       const rest = (conversations ?? []).filter((c) => c.id !== target.id)
       setConversations(rest)
       if (selected === target.id) setSelected(rest[0]?.id ?? null)
@@ -324,36 +366,47 @@ export default function Assistant() {
     }
   }
 
-  async function send(event?: FormEvent, audio?: File) {
+  // `answers`: as respostas do cartão de perguntas, enviadas sem mexer no que está digitado
+  async function send(event?: FormEvent, audio?: File, answers?: string) {
     event?.preventDefault()
-    const message = text.trim()
-    const attached = audio ?? file
-    if (busy || selected === null || (!message && !attached)) return
+    const message = answers ?? text.trim()
+    const attached = answers === undefined ? (audio ?? file) : null
+    if (selected === null || (!message && !attached)) return
+    const id = selected // a resposta vai para esta conversa, mesmo que a pessoa troque de tela
+    const current = getChat(id)
+    if (current.busy || current.items === null) return
     const key = `n${Date.now()}`
     const controller = new AbortController()
-    abort.current = controller
-    setText("")
-    setFile(null)
-    setBusy(true)
+    if (answers === undefined) {
+      setText("")
+      setFile(null)
+    }
     const patch = (change: Partial<Item>) =>
-      setItems((list) => (list ?? []).map((i) => (i.key === key ? { ...i, ...change } : i)))
+      patchChat(id, (c) => ({ items: (c.items ?? []).map((i) => (i.key === key ? { ...i, ...change } : i)) }))
     const sending: AssistantFile[] = attached
       ? [{ id: 0, name: attached.name, type: attached.type.startsWith("audio/") ? "audio" : attached.type.startsWith("image/") ? "image" : "file" }]
       : []
-    setItems((list) => [...(list ?? []), { key, user: message, files: sending, status: "Pensando…" }])
+    patchChat(id, (c) => ({
+      items: [...(c.items ?? []), { key, user: message, files: sending, status: "Pensando…" }],
+      live: true,
+      busy: true,
+      permissions: [],
+      questions: [],
+      controller,
+    }))
     try {
       await api.assistant.send(
-        selected,
+        id,
         message,
         attached,
         (e) => {
           if (controller.signal.aborted) return
           if (e.type === "tool") patch({ status: TOOL_LABEL[e.name] ?? "Consultando…" })
-          if (e.type === "renamed") {
-            setConversations((list) => (list ?? []).map((c) => (c.id === e.id ? { ...c, name: e.name } : c)))
-          }
+          if (e.type === "renamed") patchChat(e.id, { name: e.name })
           if (e.type === "answer") {
+            patchChat(id, { permissions: e.permissions ?? [], questions: e.form ?? [], answered: e.resumes })
             patch({
+              resumes: e.resumes,
               assistant: e.text,
               files: e.file ? [e.file] : [],
               ...(e.transcript ? { user: [message, e.transcript].filter(Boolean).join("\n") } : {}),
@@ -367,13 +420,41 @@ export default function Assistant() {
       if (controller.signal.aborted) return
       patch({ assistant: errorMessage(error), failed: true, status: undefined })
     } finally {
-      if (abort.current === controller) setBusy(false)
+      if (!controller.signal.aborted) patchChat(id, { busy: false, controller: undefined })
+    }
+  }
+
+  async function decide(permissionId: string | null, allow: boolean) {
+    if (selected === null) return
+    const id = selected
+    if (getChat(id).deciding) return
+    patchChat(id, { deciding: true, live: true })
+    try {
+      const { permissions: waiting, ...done } = await api.assistant.decide(id, permissionId, allow)
+      patchChat(id, (c) => ({
+        items: [...(c.items ?? []), { key: `p${Date.now()}`, files: [], ...done }],
+        answered: done.resumes,
+        permissions: waiting,
+      }))
+    } catch (error) {
+      toast.add({ title: "Erro", description: errorMessage(error), type: "error" })
+      patchChat(id, { permissions: [] })
+    } finally {
+      patchChat(id, { deciding: false })
     }
   }
 
   useEffect(() => {
     sendRef.current = send
   })
+
+  // só envia depois que a conversa nova terminou de carregar, senão a carga apaga a mensagem da tela
+  useEffect(() => {
+    const prompt = fromHome.current
+    if (!prompt || selected === null || selected !== homeChat.current || items === null) return
+    fromHome.current = null
+    void sendRef.current(undefined, undefined, prompt)
+  }, [selected, items])
 
   function handleKey(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === "Enter" && !event.shiftKey) {
@@ -414,7 +495,12 @@ export default function Assistant() {
           </Button>
         </Empty>
       ) : (
-        <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[16rem_1fr]">
+        <div
+          className={cn(
+            "grid min-h-0 flex-1 gap-4",
+            preview ? "lg:grid-cols-[14rem_minmax(0,1fr)_minmax(0,1fr)]" : "lg:grid-cols-[16rem_1fr]",
+          )}
+        >
           <nav aria-label="Conversas" className="flex max-h-48 flex-col gap-1 overflow-y-auto rounded-xl border bg-card p-2 lg:max-h-[68svh]">
             {conversations.map((c) => (
               <div
@@ -424,15 +510,16 @@ export default function Assistant() {
                   selected === c.id && "bg-muted font-medium",
                 )}
               >
-                <button type="button" onClick={() => setSelected(c.id)} className="min-w-0 flex-1 truncate px-2.5 py-2 text-left">
-                  {c.name}
+                <button type="button" onClick={() => setSelected(c.id)} className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 text-left">
+                  <span className="truncate">{chats.get(c.id)?.name ?? c.name}</span>
+                  {chats.get(c.id)?.busy && <Spinner className="shrink-0" aria-label="Respondendo" />}
                 </button>
                 <DropdownMenu>
-                  <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Opções de ${c.name}`} />}>
+                  <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Opções de ${chats.get(c.id)?.name ?? c.name}`} />}>
                     <MoreHorizontalIcon />
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem onClick={() => setRenaming(c)}>
+                    <DropdownMenuItem onClick={() => setRenaming({ ...c, name: chats.get(c.id)?.name ?? c.name })}>
                       <PencilIcon />
                       Renomear
                     </DropdownMenuItem>
@@ -455,7 +542,40 @@ export default function Assistant() {
                   Escreva abaixo para começar. Eu lembro do que conversamos neste chat.
                 </p>
               ) : (
-                items.map((item) => <Bubble key={item.key} item={item} />)
+                items.map((item) => <Bubble key={item.key} item={item} onOpen={(r) => setPreview({ ...r })} />)
+              )}
+              {permissions.map((p) => (
+                <div key={p.id} role="group" aria-label="Pedido de permissão" className="ml-9 flex max-w-md flex-col gap-3 rounded-xl border bg-background p-4">
+                  <p className="text-sm font-medium">O assistente quer sua permissão</p>
+                  <p className="text-sm text-muted-foreground">{p.message}</p>
+                  <div className="flex justify-end gap-2">
+                    <Button type="button" variant="outline" size="sm" disabled={deciding} onClick={() => decide(p.id, false)}>
+                      Não permitir
+                    </Button>
+                    <Button type="button" size="sm" disabled={deciding} onClick={() => decide(p.id, true)}>
+                      Permitir
+                    </Button>
+                  </div>
+                </div>
+              ))}
+              {permissions.length > 1 && (
+                <div className="ml-9 flex max-w-md justify-end gap-2">
+                  <Button type="button" variant="outline" size="sm" disabled={deciding} onClick={() => decide(null, false)}>
+                    Recusar todos
+                  </Button>
+                  <Button type="button" size="sm" disabled={deciding} onClick={() => decide(null, true)}>
+                    {deciding && <Spinner data-icon="inline-start" />}
+                    Permitir todos
+                  </Button>
+                </div>
+              )}
+              {questions.length > 0 && !busy && (
+                <QuestionCard
+                  key={questions.map((q) => q.question).join("|")}
+                  questions={questions}
+                  onSubmit={(answers) => void send(undefined, undefined, answers)}
+                  onClose={() => selected !== null && patchChat(selected, { questions: [] })}
+                />
               )}
               <div ref={bottom} />
             </div>
@@ -514,7 +634,7 @@ export default function Assistant() {
                     onKeyDown={handleKey}
                   />
                   {text.trim() || file || busy ? (
-                    <Button type="submit" size="icon" aria-label="Enviar" disabled={busy}>
+                    <Button type="submit" size="icon" aria-label="Enviar" disabled={busy || deciding}>
                       {busy ? <Spinner /> : <SendIcon />}
                     </Button>
                   ) : (
@@ -526,13 +646,18 @@ export default function Assistant() {
               )}
             </form>
           </section>
+
+          {preview && <ResumePanel resume={preview} onClose={() => setPreview(null)} />}
         </div>
       )}
 
       <RenameDialog
         conversation={renaming}
         onClose={() => setRenaming(null)}
-        onDone={(c) => setConversations((list) => (list ?? []).map((i) => (i.id === c.id ? c : i)))}
+        onDone={(c) => {
+          patchChat(c.id, { name: undefined }) // o nome escolhido vale sobre o que a IA deu
+          setConversations((list) => (list ?? []).map((i) => (i.id === c.id ? c : i)))
+        }}
       />
       <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
         <AlertDialogContent>

@@ -4,6 +4,7 @@ Kafka); o consumer faz o trabalho (`VacancyVectorService` e `ResumeIndexingServi
 from __future__ import annotations
 
 import asyncio
+import json
 
 from logs import log as _log
 
@@ -146,13 +147,15 @@ class SaveChatService:
         self.files = file_aside
 
     async def execute(self, conversation_id: int, user_id: int, user_message: str, assistant_message: str,
-                      type_: ChatType = ChatType.TEXT, file_ids: list[int] | None = None) -> None:
+                      type_: ChatType = ChatType.TEXT, file_ids: list[int] | None = None,
+                      resumes: list[dict] | None = None) -> None:
         conversation = await self.conversations.find_by_id(conversation_id)
         if conversation is None or conversation.user_id != user_id:  # apagada antes de a mensagem chegar
             log.warning("Troca descartada: a conversa %s não existe ou não é do usuário %s", conversation_id, user_id)
             return
         chat = await self.chats.create(Chat(conversation_id=conversation_id, type=type_, user_message=user_message,
-                                            assistant_message=assistant_message))
+                                            assistant_message=assistant_message,
+                                            resumes=json.dumps(resumes, ensure_ascii=False) if resumes else None))
         if file_ids and self.files is not None:
             await self.files.attach(file_ids, conversation_id, chat.id)
         self.indexing.upsert(chat.id)
