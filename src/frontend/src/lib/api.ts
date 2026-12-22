@@ -4,7 +4,7 @@
 import type {
   Company, CompanyMember, CompanyPermission, Gender, Inbox, Invitation, RecommendationEvent, Resume, ResumeStatus, SavedResume, SavedSearch, Recommended, Candidate, CandidateDetail, CandidateEvent, VacancyInvite, Role, SignupData, User,
   Vacancy,
-  City, ZipAddress,
+  City, ZipAddress, Conversation, AssistantMessage, AssistantEvent,
 } from "@/lib/types"
 
 const BASE = "/api"
@@ -481,6 +481,41 @@ export const api = {
     // DELETE /vacancies/{id} (as candidaturas da vaga vão junto)
     remove(id: number): Promise<void> {
       return call(`/vacancies/${id}`, "DELETE")
+    },
+  },
+
+  assistant: {
+    conversations(): Promise<Conversation[]> {
+      return call<Conversation[]>("/assistant/conversations")
+    },
+
+    create(name?: string): Promise<Conversation> {
+      return call<Conversation>("/assistant/conversations", "POST", { name })
+    },
+
+    rename(id: number, name: string): Promise<Conversation> {
+      return call<Conversation>(`/assistant/conversations/${id}`, "PATCH", { name })
+    },
+
+    remove(id: number): Promise<void> {
+      return call(`/assistant/conversations/${id}`, "DELETE")
+    },
+
+    messages(id: number): Promise<AssistantMessage[]> {
+      return call<AssistantMessage[]>(`/assistant/conversations/${id}/messages`)
+    },
+
+    // POST /assistant/conversations/{id}/messages (multipart: text e file). Stream NDJSON: tool, renamed, answer, done.
+    async send(id: number, text: string, file: File | null, onEvent: (event: AssistantEvent) => void, signal?: AbortSignal): Promise<void> {
+      const form = new FormData()
+      form.append("text", text)
+      if (file) form.append("file", file)
+      const response = await request(`/assistant/conversations/${id}/messages`, { method: "POST", body: form, signal })
+      await readStream(response, onEvent)
+    },
+
+    fileUrl(id: number): string {
+      return `${BASE}/assistant/files/${id}`
     },
   },
 

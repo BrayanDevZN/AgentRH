@@ -1,6 +1,6 @@
 """Ponto de partida do consumer: `python -m consumers.main`.
 
-Lê as filas (análise, e-mail, vagas e currículos no Qdrant), reenfileira candidaturas pending, confere os tópicos e
+Lê as filas (análise, e-mail, vagas, currículos e trocas do assistente no Qdrant, e a gravação das trocas), reenfileira candidaturas pending, confere os tópicos e
 acerta o Qdrant com o banco. A API só publica nas filas; quem lê é este serviço.
 """
 
@@ -24,7 +24,8 @@ async def run(settings: Settings | None = None) -> None:
     c = Container(settings)
     await c.start()
     manager = ConsumerManager(settings, c.analyze, c.deliver_email, c.vacancy_vector_service,
-                              c.resume_indexing_service, c.save_search, c.aside.dead_letter_aside,
+                              c.resume_indexing_service, c.save_search, c.save_chat, c.chat_vector_service,
+                              c.aside.dead_letter_aside,
                               c.producer.producer)
     republisher = PendingResumeRepublisher(c.aside.resume_aside, c.producer.analysis_publisher)
 
@@ -32,7 +33,8 @@ async def run(settings: Settings | None = None) -> None:
     tasks = [asyncio.create_task(republisher.run(), name="republisher"),
              asyncio.create_task(c.topic_ensurer.run(), name="topic-ensurer"),
              asyncio.create_task(reconcile("vagas", c.vacancy_vector_service), name="reconcile-vagas"),
-             asyncio.create_task(reconcile("currículos", c.resume_indexing_service), name="reconcile-curriculos")]
+             asyncio.create_task(reconcile("currículos", c.resume_indexing_service), name="reconcile-curriculos"),
+             asyncio.create_task(reconcile("assistente", c.chat_vector_service), name="reconcile-assistente")]
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()

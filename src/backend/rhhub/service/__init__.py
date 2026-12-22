@@ -7,7 +7,10 @@ from .brand import VacancyBrand
 from .candidate_search import CandidateSearchService
 from .company import CompanyAccess, CompanyService
 from .composer import HtmlEmailComposer
-from .indexing import Indexing, ResumeIndexingService, VacancyVectorService
+from .assistant import AssistantService
+from .chat_window import ChatWindow
+from .indexing import (ChatVectorService, Indexing, ResumeIndexingService, SaveChatService,
+                       VacancyVectorService)
 from .notification import NoNotifier, NotificationService
 from .recommendation import RecommendationService
 from .resume import ResumeService
@@ -19,7 +22,7 @@ from .vacancy_invite import VacancyInviteService
 
 __all__ = [
     "AdminService", "AnalyzeResumeService", "AuthService", "CandidateSearchService", "CodeSent", "CompanyAccess",
-    "CompanyService", "DeliverEmailService", "HtmlEmailComposer", "Indexing", "LoginResult", "NoNotifier",
+    "AssistantService", "ChatVectorService", "ChatWindow", "SaveChatService", "CompanyService", "DeliverEmailService", "HtmlEmailComposer", "Indexing", "LoginResult", "NoNotifier",
     "NotificationService", "ProfilePhotoService", "RecommendationService", "ResumeIndexingService", "ResumeService",
     "ResumeStageService", "SavedResumeService", "Session", "UserService", "VacancyBrand", "VacancyInviteService",
     "VacancyService", "VacancyVectorService",

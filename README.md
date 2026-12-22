@@ -61,6 +61,7 @@ Este repositório é a versão **Python** do RhHub: o AgentRH original (FastAPI)
 | **Empresas** | Cadastro com **CNPJ** (validado) e nicho obrigatórios; cidade, site, Instagram, descrição e logo são opcionais. Aba **Empresas** com pesquisa por nome, nicho, cidade ou CNPJ. Uma empresa tem **n vagas**, e a vaga só pode ser criada dentro de uma empresa |
 | **Equipe e permissões** | A dona **convida funcionários** por e-mail (o convite aparece na aba Empresas, e a pessoa aceita ou recusa) e define as permissões de cada um: `vacancies` (vagas), `resumes` (candidaturas e etapas), `members` (equipe) e `company` (dados da empresa). Ninguém concede o que não tem; a dona não perde permissões nem é removida |
 | **Vagas para você** | O candidato escolhe um currículo salvo; a busca vetorial com reranking traz até 20 vagas e a IA confere, de duas em duas, se o currículo serve para cada uma. As aprovadas aparecem na tela à medida que ficam prontas (cache de 60 s) |
+| **Assistente** | Conversas com nome (até 50 por pessoa), com anexo de PDF, DOCX, imagem ou **áudio** (até 10 MB; o áudio é gravado no próprio chat ou enviado como arquivo e transcrito em texto). A IA responde em stream (NDJSON) com a janela das últimas 5 trocas (Redis) e duas ferramentas: `search_memory` (trocas antigas no Qdrant) e `read_file` (texto dos anexos no banco). Cada troca vai pelo Kafka para o banco e para o Qdrant; 20 mensagens por minuto |
 | **Buscar candidatos** | A empresa escolhe uma vaga; a busca vetorial com reranking traz até 20 currículos salvos e a IA mostra, de dois em dois, os que servem para ela (cache de 60 s) |
 | **Vagas** | Nome único dentro da empresa, descrição, requisitos e responsabilidades, foto de capa, **data de expiração opcional**, contador de candidatos (para admins) |
 | **Etapas do processo** | Por padrão *Triagem → Entrevista → Contratado*. Só a **Triagem é obrigatória**; o admin remove, troca ou acrescenta etapas |
@@ -307,13 +308,14 @@ AgentRH/
 │   │   │   ├── consumers/          # consumo, retry, DLQ e tarefas de fundo
 │   │   │   ├── exceptions.py · logs.py
 │   │   └── kafka/                  # entrypoint do broker
+│   ├── transcription/              # servidor de voz (faster-whisper, API da OpenAI)
 │   └── frontend/                   # SPA React + nginx
 │       └── src/
-│           ├── pages/              # Login, Cadastro, Vagas, Candidaturas, Perfil, Admin…
+│           ├── pages/              # Login, Cadastro, Vagas, Assistente, Candidaturas, Perfil, Admin…
 │           ├── components/         # layout, sino, etapas, tabela de candidaturas, ui/
 │           └── lib/                # api.ts (cliente HTTP), auth, tipos, formatação
 ├── tests/                          # unit, integration e functional (pytest)
-├── Dockerfile.Api · Dockerfile.Consumer · Dockerfile.kafka · Dockerfile.front
+├── Dockerfile.Api · Dockerfile.Consumer · Dockerfile.kafka · Dockerfile.front · Dockerfile.transcription
 ├── compose.yml                     # Postgres, Redis, Qdrant, Kafka, API, consumer e front
 └── .github/                        # CI, templates de PR e issue, dependabot, CODEOWNERS
 ```
@@ -368,8 +370,11 @@ Sem `DATABASE_URL` a API usa SQLite. Sem Redis ela segue funcionando, sem cache,
 | `QDRANT_URL` · `QDRANT_KEY` | Servidor Qdrant e chave (opcional). **Sem `QDRANT_URL` o Qdrant roda local, em disco** (`QDRANT_PATH`, padrão `./data/qdrant`) e as collections (`QDRANT_COLLECTION`, padrão `vacancies`, e `QDRANT_RESUMES_COLLECTION`, padrão `resumes`) são criadas se não existir. O modo local aceita um processo só: quem grava é o consumer |
 | `EMBEDDING_MODEL` · `EMBEDDING_DIMENSION` | Modelo do sentence-transformers, carregado ao iniciar. Vazio: `paraphrase-multilingual-MiniLM-L12-v2` (384). Em outro modelo, a dimensão vem do próprio modelo; se você definir uma que não bate, o app avisa |
 | `RERANKING_MODEL` | Cross-encoder que ordena os candidatos da recomendação (a porcentagem mostrada é a similaridade real do vetor) (vazio: `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`; `none` desliga). Carregado ao iniciar |
+| `QDRANT_CHATS_COLLECTION` | Collection da memória do assistente (padrão `chats`) |
+| `KAFKA_CHAT_TOPIC` · `KAFKA_CHAT_VECTOR_TOPIC` | Tópicos da gravação das trocas do assistente no banco e da indexação delas no Qdrant (padrão `chat.save` e `chat.vector`) |
 | `KAFKA_VECTOR_TOPIC` · `KAFKA_RESUME_VECTOR_TOPIC` | Tópicos dos eventos de vaga e de currículo salvo para o Qdrant (padrão `vacancy.vector` e `resume.vector`) |
 | `KAFKA_API_USER` · `KAFKA_API_KEY` | Autenticação SASL/PLAIN do Kafka (chave de 32+ caracteres) |
+| `TRANSCRIPTION_BASE_URL` · `TRANSCRIPTION_API_KEY` · `TRANSCRIPTION_MODEL` | Transcrição dos áudios do assistente (`/audio/transcriptions`). Ordem: `TRANSCRIPTION_BASE_URL` → chave da OpenAI → chave da Groq → `LLM_BASE_URL`. **LM Studio e Ollama não transcrevem**: com eles na IA, use uma chave OpenAI/Groq ou um servidor de voz próprio. O `compose.yml` já sobe o serviço `transcription` (faster-whisper, `Dockerfile.transcription`, modelo `WHISPER_MODEL`, padrão `small`, baixado uma vez no volume `whispercache`) e o usa por padrão. Modelo vazio: `whisper-1` (OpenAI e servidor próprio) e `whisper-large-v3-turbo` (Groq) |
 | `LLM_BASE_URL` · `LLM_API_KEY` · `LLM_MODEL` | IA via LangChain: URL base de qualquer servidor compatível com a OpenAI. **A chave é opcional** (Ollama, vLLM e LM Studio locais não pedem). Tem prioridade sobre as chaves abaixo |
 | `groq_key` ou `open_ai_key` | Atalhos para Groq e OpenAI quando `LLM_BASE_URL` não está definida (a OpenAI tem prioridade) |
 | `email_user` · `password_user` | Conta Gmail e senha de app usadas pelo yagmail |

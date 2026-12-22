@@ -15,7 +15,7 @@ class UserAside(BaseAside):
     # apagar um usuário leva junto (ou altera) dados de várias tabelas
     cascade = ("cache:user_photo:", "cache:resume:", "cache:saved_resume:", "cache:notification:",
                "cache:company_member:", "cache:company_invitation:", "cache:company:", "cache:vacancy:",
-               "cache:vacancy_invitation:")
+               "cache:vacancy_invitation:", "cache:conversation:", "cache:chat:", "cache:chat_file:")
 
     def _identity_key(self, public_id: uuid.UUID) -> str:
         return self.key("identity", public_id)

@@ -9,7 +9,7 @@ import json
 
 import exceptions as ex
 from logs import log as _log
-from repository.database.models import SearchType
+from repository.database.models import ChatType, SearchType
 from utils.sender import EmailMessage
 
 log = _log.getChild("consumers.messages")
@@ -84,3 +84,28 @@ def parse_search(payload: str) -> tuple[int, SearchType, int, list[dict]]:
     except (KeyError, TypeError, ValueError) as e:
         raise ex.Invalid(f"{what} com tipo ou item inválido") from e
     return _int(data["userId"], what), type_, _int(data["sourceId"], what), items
+
+
+def parse_chat_vector(payload: str) -> tuple[str, int]:
+    """{"action": "upsert"|"delete", "chatId": 1} -> (action, id)"""
+    return _parse_vector(payload, "chatId", "Mensagem de chat")
+
+
+def parse_chat(payload: str) -> tuple[int, int, str, str, ChatType, list[int]]:
+    """{"conversationId": 1, "userId": 2, "type": "text", "user": "oi", "assistant": "olá", "fileIds": [3]} ->
+    (conversation_id, user_id, user, assistant, type, file_ids). Sem `type`, vale texto."""
+    what = "Mensagem de chat"
+    data = _load(payload, what)
+    if (not isinstance(data, dict) or data.get("conversationId") is None or data.get("userId") is None
+            or not isinstance(data.get("user"), str) or not isinstance(data.get("assistant"), str)):
+        raise ex.Invalid(f"{what} inválida")
+    try:
+        type_ = ChatType(data.get("type", ChatType.TEXT.value))
+    except ValueError as e:
+        raise ex.Invalid(f"{what} com tipo inválido") from e
+    raw_ids = data.get("fileIds") or []
+    if not isinstance(raw_ids, list):
+        raise ex.Invalid(f"{what} com arquivos inválidos")
+    file_ids = [_int(i, what) for i in raw_ids]
+    return (_int(data["conversationId"], what), _int(data["userId"], what), data["user"], data["assistant"], type_,
+            file_ids)

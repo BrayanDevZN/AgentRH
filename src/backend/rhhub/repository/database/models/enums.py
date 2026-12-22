@@ -53,3 +53,12 @@ class WorkModel(str, Enum):
     ONSITE = "presencial"
     HYBRID = "hibrido"
     REMOTE = "remoto"
+
+
+class ChatType(str, Enum):
+    """O que a pessoa mandou na mensagem: texto, imagem, arquivo ou áudio (que vira texto transcrito)."""
+
+    TEXT = "text"
+    IMAGE = "image"
+    FILE = "file"
+    AUDIO = "audio"

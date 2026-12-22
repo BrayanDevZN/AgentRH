@@ -1,0 +1,17 @@
+# Transcrição de áudio do RhHub: faster-whisper atrás do endpoint /v1/audio/transcriptions da OpenAI.
+# Uso: docker build -f Dockerfile.transcription -t rhhub-transcription .
+#      docker run -p 8000:8000 -v whisper:/models rhhub-transcription
+# Python 3.12: o faster-whisper (ctranslate2 e av) publica as rodas para ele.
+FROM python:3.12-slim
+WORKDIR /app
+# O usuário do contêiner não tem pasta pessoal: o cache do Hugging Face (inclusive o do download xet) fica no volume
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 WHISPER_CACHE=/models HOME=/models HF_HOME=/models/hf
+COPY src/transcription/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY src/transcription/server.py .
+RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 1001 whisper && mkdir -p /models && chown whisper /models
+USER whisper
+EXPOSE 8000
+# Variáveis lidas: WHISPER_MODEL (small), WHISPER_DEVICE (cpu), WHISPER_COMPUTE_TYPE (int8), WHISPER_LANGUAGE (pt).
+CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useState } from "react"
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom"
 import {
   Building2Icon, BriefcaseBusinessIcon, ChevronsUpDownIcon, FilesIcon, FileTextIcon, LayoutDashboardIcon,
-  LogOutIcon, MailIcon, MonitorIcon, MoonIcon, SearchIcon, ShieldCheckIcon, SparklesIcon, SunIcon, UserRoundIcon,
+  LogOutIcon, MailIcon, MonitorIcon, MoonIcon, SearchIcon, ShieldCheckIcon, SparkleIcon, SparklesIcon, SunIcon, UserRoundIcon,
   UserSearchIcon, UsersIcon, type LucideIcon,
 } from "lucide-react"
 import { Brand } from "@/components/Brand"
@@ -37,6 +37,7 @@ const NAV: NavItem[] = [
   { to: "/", label: "Visão geral", icon: LayoutDashboardIcon },
   { to: "/vagas", label: "Explorar vagas", icon: BriefcaseBusinessIcon },
   { to: "/recomendacoes", label: "Vagas para você", icon: SparklesIcon },
+  { to: "/assistente", label: "Assistente", icon: SparkleIcon },
   { to: "/empresas", label: "Empresas", icon: Building2Icon },
   { to: "/curriculos", label: "Meus currículos", icon: FilesIcon },
   { to: "/convites", label: "Convites", icon: MailIcon },

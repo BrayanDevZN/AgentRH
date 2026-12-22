@@ -112,3 +112,16 @@ def invitation_view(v) -> dict:
     i = v.invitation
     return {"id": i.id, "company_id": i.company_id, "company_name": v.company_name, "email": i.email,
             "permissions": sorted(p.value for p in v.permissions), "created_at": iso(i.created_at)}
+
+
+def conversation_view(c) -> dict:
+    return {"id": c.id, "name": c.name, "created_at": iso(c.created_at)}
+
+
+def chat_file_view(f) -> dict:
+    return {"id": f.id, "name": f.file_name, "type": f.type.value, "content_type": f.content_type}
+
+
+def chat_view(chat, files) -> dict:
+    return {"id": chat.id, "type": chat.type.value, "user": chat.user_message, "assistant": chat.assistant_message,
+            "files": [chat_file_view(f) for f in files], "created_at": iso(chat.created_at)}

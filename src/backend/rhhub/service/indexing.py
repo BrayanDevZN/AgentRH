@@ -7,6 +7,8 @@ import asyncio
 
 from logs import log as _log
 
+from repository.database.models import Chat, ChatType
+
 from . import stages as stages_mod
 from .recommendation import chunks
 
@@ -133,3 +135,61 @@ class ResumeIndexingService:
         added, removed = len(existing - indexed), len(indexed - existing)
         log.info("Currículos reconciliados com o Qdrant: +%d, -%d", added, removed)
         return added, removed
+
+
+class SaveChatService:
+    """O que o consumer faz com cada troca do assistente: grava no banco e pede a indexação no Qdrant. O pedido de
+    indexação não derruba a gravação (repetir a mensagem duplicaria a troca): se falhar, o `reconcile` acerta."""
+
+    def __init__(self, conversation_aside, chat_aside, indexing, file_aside=None):
+        self.conversations, self.chats, self.indexing = conversation_aside, chat_aside, indexing
+        self.files = file_aside
+
+    async def execute(self, conversation_id: int, user_id: int, user_message: str, assistant_message: str,
+                      type_: ChatType = ChatType.TEXT, file_ids: list[int] | None = None) -> None:
+        conversation = await self.conversations.find_by_id(conversation_id)
+        if conversation is None or conversation.user_id != user_id:  # apagada antes de a mensagem chegar
+            log.warning("Troca descartada: a conversa %s não existe ou não é do usuário %s", conversation_id, user_id)
+            return
+        chat = await self.chats.create(Chat(conversation_id=conversation_id, type=type_, user_message=user_message,
+                                            assistant_message=assistant_message))
+        if file_ids and self.files is not None:
+            await self.files.attach(file_ids, conversation_id, chat.id)
+        self.indexing.upsert(chat.id)
+        log.info("Troca %s gravada na conversa %s", chat.id, conversation_id)
+
+
+class ChatVectorService:
+    """O que o consumer faz com cada aviso de troca: indexa ou remove no Qdrant."""
+
+    def __init__(self, chat_aside, conversation_aside, chat_vector_store, file_aside=None):
+        self.chats, self.conversations, self.store = chat_aside, conversation_aside, chat_vector_store
+        self.files = file_aside
+
+    async def execute(self, action: str, chat_id: int) -> None:
+        if action == "delete":
+            await self.store.delete(chat_id)
+            return
+        chat = await self.chats.find_by_id(chat_id)
+        conversation = await self.conversations.find_by_id(chat.conversation_id) if chat else None
+        if chat is None or conversation is None:  # apagada antes do aviso chegar
+            log.info("Troca %s não existe mais: removida do índice", chat_id)
+            await self.store.delete(chat_id)
+            return
+        files = await self.files.find_by_chat(chat.id) if self.files is not None else []
+        await self.store.upsert(chat.id, chat.conversation_id, conversation.user_id, chat.user_message,
+                                chat.assistant_message, chat.type.value,
+                                [{"id": f.id, "name": f.file_name, "type": f.type.value, "text": (f.text or "")}
+                                 for f in files])
+
+    async def reconcile(self) -> tuple[int, int]:
+        """Põe no Qdrant as trocas que faltam e tira as que não existem mais. Devolve (adicionadas, removidas)."""
+        existing, indexed = await self.chats.find_ids(), await self.store.ids()
+        missing = sorted(existing - indexed)
+        for start in range(0, len(missing), 100):
+            for chat in await self.chats.find_by_ids(missing[start:start + 100]):
+                await self.execute("upsert", chat.id)
+        for chat_id in sorted(indexed - existing):
+            await self.store.delete(chat_id)
+        log.info("Trocas reconciliadas com o Qdrant: +%d, -%d", len(missing), len(indexed - existing))
+        return len(missing), len(indexed - existing)

@@ -98,6 +98,8 @@ class Kafka:
     vector_topic: str = "vacancy.vector"
     resume_vector_topic: str = "resume.vector"
     search_topic: str = "search.save"
+    chat_topic: str = "chat.save"  # grava a troca do assistente no banco
+    chat_vector_topic: str = "chat.vector"  # indexa a troca no Qdrant
 
     @property
     def has_api_key(self) -> bool:
@@ -117,6 +119,7 @@ class Qdrant:
     path: str = "./data/qdrant"
     collection: str = "vacancies"
     resumes_collection: str = "resumes"  # currículos salvos, para a busca de candidatos
+    chats_collection: str = "chats"  # memória do assistente: uma troca por ponto
     embedding_model: str = ""   # vazio: o modelo padrão
     reranking_model: str = ""   # vazio: o modelo padrão; "none" desliga o reranking
     dimension: int | None = None  # vazio: 384 no modelo padrão; em outro modelo, a dimensão que ele mesmo informa
@@ -161,6 +164,9 @@ class Ai:
     groq_key: str = ""
     groq_model: str = "openai/gpt-oss-120b"
     groq_base_url: str = "https://api.groq.com/openai/v1"
+    transcription_base_url: str = ""  # servidor de voz próprio (vazio: OpenAI, Groq ou LLM_BASE_URL, nessa ordem)
+    transcription_key: str = ""
+    transcription_model: str = ""  # modelo de voz (vazio: whisper-1 na OpenAI e whisper-large-v3-turbo na Groq)
     timeout: float = 60.0
 
 
@@ -244,6 +250,8 @@ class Settings:
                 vector_topic=_env("KAFKA_VECTOR_TOPIC", default="vacancy.vector"),
                 resume_vector_topic=_env("KAFKA_RESUME_VECTOR_TOPIC", default="resume.vector"),
                 search_topic=_env("KAFKA_SEARCH_TOPIC", default="search.save"),
+                chat_topic=_env("KAFKA_CHAT_TOPIC", default="chat.save"),
+                chat_vector_topic=_env("KAFKA_CHAT_VECTOR_TOPIC", default="chat.vector"),
             ),
             qdrant=Qdrant(
                 url=_env("QDRANT_URL"),
@@ -251,6 +259,7 @@ class Settings:
                 path=_env("QDRANT_PATH", default="./data/qdrant"),
                 collection=_env("QDRANT_COLLECTION", default="vacancies"),
                 resumes_collection=_env("QDRANT_RESUMES_COLLECTION", default="resumes"),
+                chats_collection=_env("QDRANT_CHATS_COLLECTION", default="chats"),
                 embedding_model=_env("EMBEDDING_MODEL"),
                 reranking_model=_env("RERANKING_MODEL"),
                 dimension=int(_env("EMBEDDING_DIMENSION")) if _env("EMBEDDING_DIMENSION") else None,
@@ -265,6 +274,9 @@ class Settings:
                 groq_key=_env("GROQ_API_KEY", "groq_key"),
                 groq_model=_env("GROQ_MODEL", default="openai/gpt-oss-120b"),
                 groq_base_url=_env("GROQ_BASE_URL", default="https://api.groq.com/openai/v1"),
+                transcription_base_url=_env("TRANSCRIPTION_BASE_URL"),
+                transcription_key=_env("TRANSCRIPTION_API_KEY"),
+                transcription_model=_env("TRANSCRIPTION_MODEL"),
             ),
             email=Email(user=_env("email_user", "EMAIL_USER"), password=_env("password_user", "PASSWORD_USER")),
             google=Google(

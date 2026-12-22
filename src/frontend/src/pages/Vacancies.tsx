@@ -105,7 +105,6 @@ function FormattedText({ text }: { text: string }) {
   )
 }
 
-/** Prazo da vaga e, para o admin, quantos candidatos ela já tem. */
 /** Os filtros de local da tela: estado e cidade exatos; bairro e rua por trecho; CEP por início. */
 function matchesPlace(v: Vacancy, f: PlaceFilter): boolean {
   if (!placeActive(f)) return true
@@ -120,6 +119,7 @@ function matchesPlace(v: Vacancy, f: PlaceFilter): boolean {
   )
 }
 
+/** Prazo da vaga e, para o admin, quantos candidatos ela já tem. */
 function VacancyMeta({ vacancy, isAdmin }: { vacancy: Vacancy; isAdmin: boolean }) {
   const expired = isExpired(vacancy)
   const hasInfo = vacancy.niche || vacancy.work_model || vacancy.location

@@ -12,10 +12,13 @@ from __future__ import annotations
 from logs import log as _log
 
 from .base import SessionMaker
+from .chat import ChatOperations
+from .chat_file import ChatFileOperations
 from .company import CompanyOperations
 from .company_invitation import CompanyInvitationOperations
 from .company_member import CompanyMemberOperations
 from .company_photo import CompanyPhotoOperations
+from .conversation import ConversationOperations
 from .dead_letter import DeadLetterOperations
 from .execution import ExecutionOperations
 from .exec_company import ExecCompanyOperations
@@ -48,6 +51,9 @@ class OperationsManager:
         self.vacancy_operations = VacancyOperations(sessions)
         self.vacancy_photo_operations = VacancyPhotoOperations(sessions)
         self.location_operations = LocationOperations(sessions)
+        self.conversation_operations = ConversationOperations(sessions)
+        self.chat_operations = ChatOperations(sessions)
+        self.chat_file_operations = ChatFileOperations(sessions)
         self.vacancy_invitation_operations = VacancyInvitationOperations(sessions)
         self.resume_operations = ResumeOperations(sessions)
         self.saved_resume_operations = SavedResumeOperations(sessions)
@@ -60,4 +66,4 @@ class OperationsManager:
         self.exec_company_operations = ExecCompanyOperations(sessions)
         self.exec_resume_operations = ExecResumeOperations(sessions)
         self.exec_vacancy_operations = ExecVacancyOperations(sessions)
-        log.info("Operações do banco prontas (21 tabelas)")
+        log.info("Operações do banco prontas (24 tabelas)")

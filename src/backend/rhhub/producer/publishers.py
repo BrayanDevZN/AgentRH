@@ -81,3 +81,23 @@ class SearchPublisher:
     async def publish(self, user_id: int, type_: str, source_id: int, items: list[dict]) -> None:
         await self.producer.send(self.topics.search, str(user_id),
                                  json.dumps({"userId": user_id, "type": type_, "sourceId": source_id, "items": items}))
+
+
+class ChatVectorPublisher(_VectorPublisher):
+    """Pede para indexar (`upsert`) ou apagar (`delete`) uma troca do assistente no Qdrant. A chave é o id da troca."""
+
+    topic_attr, id_field = "chat_vector", "chatId"
+
+
+class ChatPublisher:
+    """Pede para gravar uma troca do assistente (a mensagem da pessoa e a resposta). A chave é a conversa: as trocas
+    dela ficam na mesma partição, em ordem."""
+
+    def __init__(self, producer: KafkaProducer, topics: KafkaTopics):
+        self.producer, self.topics = producer, topics
+
+    async def publish(self, conversation_id: int, user_id: int, user_message: str, assistant_message: str,
+                      type_: str = "text", file_ids: list[int] | None = None) -> None:
+        await self.producer.send(self.topics.chat, str(conversation_id), json.dumps({
+            "conversationId": conversation_id, "userId": user_id, "type": type_, "user": user_message,
+            "assistant": assistant_message, "fileIds": file_ids or []}))

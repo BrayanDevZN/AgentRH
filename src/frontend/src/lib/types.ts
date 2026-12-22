@@ -262,3 +262,24 @@ export type SavedSearch = {
   count: number
   updated_at: string
 }
+
+/** Assistente: uma conversa com nome, as trocas dela e os anexos. */
+export type Conversation = { id: number; name: string; created_at: string }
+
+export type AssistantFile = { id: number; name: string; type: "file" | "image" | "audio"; content_type?: string }
+
+export type AssistantMessage = {
+  id: number
+  type: "text" | "image" | "file" | "audio"
+  user: string
+  assistant: string
+  files: AssistantFile[]
+  created_at: string
+}
+
+export type AssistantEvent =
+  | { type: "tool"; name: string }
+  | { type: "renamed"; id: number; name: string }
+  | { type: "answer"; text: string; file: AssistantFile | null; transcript?: string | null }
+  | { type: "done" }
+  | { type: "error"; message: string }

@@ -104,6 +104,26 @@ def optional_text(raw: str | None, label: str) -> str | None:
 
 
 CANDIDATE_PREFERENCES_MAX = 1000
+CONVERSATION_NAME_MAX = 120
+CHAT_MESSAGE_MAX = 4000
+
+
+def conversation_name(raw: str | None) -> str:
+    """O nome de uma conversa do assistente."""
+    value = " ".join((raw or "").split())
+    if not value:
+        raise ex.Invalid("Informe o nome da conversa.")
+    if len(value) > CONVERSATION_NAME_MAX:
+        raise ex.Invalid(f"O nome da conversa pode ter no máximo {CONVERSATION_NAME_MAX} caracteres.")
+    return value
+
+
+def chat_message(raw: str | None) -> str:
+    """O texto que a pessoa mandou ao assistente (pode ser vazio quando há anexo)."""
+    value = (raw or "").strip()
+    if len(value) > CHAT_MESSAGE_MAX:
+        raise ex.Invalid(f"A mensagem pode ter no máximo {CHAT_MESSAGE_MAX} caracteres.")
+    return value
 
 
 def candidate_preferences(raw: str | None) -> str | None:

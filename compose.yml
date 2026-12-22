@@ -19,6 +19,12 @@ x-backend-env: &backend-env
   LLM_BASE_URL: ${LLM_BASE_URL_DOCKER:-http://host.docker.internal:1234/v1}
   LLM_API_KEY: ${LLM_API_KEY:-}
   LLM_MODEL: ${LLM_MODEL:-}
+  # Transcrição dos áudios do assistente: por padrão o serviço "transcription" deste compose. Para outro servidor,
+  # defina TRANSCRIPTION_BASE_URL_DOCKER (no host, use host.docker.internal). TRANSCRIPTION_MODEL só vale para servidores
+  # que escolhem o modelo pelo pedido (o serviço daqui usa WHISPER_MODEL).
+  TRANSCRIPTION_BASE_URL: ${TRANSCRIPTION_BASE_URL_DOCKER:-http://transcription:8000/v1}
+  TRANSCRIPTION_API_KEY: ${TRANSCRIPTION_API_KEY:-}
+  TRANSCRIPTION_MODEL: ${TRANSCRIPTION_MODEL:-}
   groq_key: ${groq_key:-}
   open_ai_key: ${open_ai_key:-}
   email_user: ${email_user:-}
@@ -54,6 +60,23 @@ services:
     image: qdrant/qdrant:latest
     volumes:
       - qdrantdata:/qdrant/storage
+
+  transcription:
+    build:
+      context: .
+      dockerfile: Dockerfile.transcription
+    environment:
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}  # tiny, base, small, medium ou large-v3 (maior = mais preciso e mais lento)
+      WHISPER_LANGUAGE: ${WHISPER_LANGUAGE:-pt}  # vazio: detecta o idioma sozinho
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-int8}
+    volumes:
+      - whispercache:/models  # o modelo é baixado uma vez só
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/health | grep -q ok || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
 
   kafka:
     build:
@@ -97,6 +120,7 @@ services:
       redis: { condition: service_healthy }
       kafka: { condition: service_healthy }
       qdrant: { condition: service_started }
+      transcription: { condition: service_started }  # sem esperar o modelo: até ele carregar, o áudio avisa que está indisponível
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8080/api/health || exit 1"]
       interval: 10s
@@ -138,3 +162,4 @@ volumes:
   pgdata:
   kafkadata:
   qdrantdata:
+  whispercache:

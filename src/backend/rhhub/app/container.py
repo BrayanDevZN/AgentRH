@@ -19,10 +19,12 @@ from service.execution import ExecutionGuard
 from service.search_history import SaveSearchService, SearchHistory
 from service import (AdminService, AnalyzeResumeService, AuthService, CandidateSearchService, CompanyAccess,
                      CompanyService, DeliverEmailService, HtmlEmailComposer, Indexing, NotificationService,
-                     ProfilePhotoService, RecommendationService, ResumeIndexingService, ResumeService,
+                     ProfilePhotoService, RecommendationService, ResumeIndexingService, ResumeService, SaveChatService,
+                     ChatVectorService, ChatWindow, AssistantService,
                      ResumeStageService, SavedResumeService, UserService, VacancyBrand, VacancyInviteService,
                      VacancyService, VacancyVectorService)
 from topics import TopicEnsurer
+from utils.audio import build_transcriber
 from utils.document import PdfDocxTextExtractor
 from utils.google import build_google
 from utils.locations import Locations
@@ -57,6 +59,7 @@ class Container:
         self.sender = build_sender(settings)
         self.composer = HtmlEmailComposer()
         self.agent = build_agent(settings)
+        self.transcriber = build_transcriber(settings)
         self.google = build_google(settings)
         self.extractor = PdfDocxTextExtractor()
         self._build_services()
@@ -113,6 +116,14 @@ class Container:
         self.save_search = SaveSearchService(a.search_aside, a.search_vacancy_aside, a.search_resume_aside)
         self.vacancy_vector_service = VacancyVectorService(a.vacancy_aside, self.vector.vacancy_vector_store,
                                                            a.company_aside, a.location_aside)
+        self.chat_window = ChatWindow(self.cache, a.chat_aside)
+        chat_indexing = Indexing(self.producer.chat_vector_publisher, "Troca do assistente")
+        self.save_chat = SaveChatService(a.conversation_aside, a.chat_aside, chat_indexing, a.chat_file_aside)
+        self.chat_vector_service = ChatVectorService(a.chat_aside, a.conversation_aside,
+                                                     self.vector.chat_vector_store, a.chat_file_aside)
+        self.assistant_service = AssistantService(
+            a.conversation_aside, a.chat_aside, a.chat_file_aside, self.chat_window, self.vector.chat_vector_store,
+            self.agent, self.producer.chat_publisher, self.cache, self.extractor, self.transcriber)
         self.resume_indexing_service = ResumeIndexingService(a.saved_resume_aside, self.extractor,
                                                              self.vector.resume_vector_store)
 
@@ -159,7 +170,7 @@ class Container:
     async def close(self) -> None:
         log.info("Encerrando a aplicação")
         await self.producer.close()
-        for name, part in (("Qdrant", self.vector), ("IBGE", self.cities), ("ViaCEP", self.zip_codes), ("IA", self.agent), ("Google", self.google), ("Redis", self.cache),
+        for name, part in (("Qdrant", self.vector), ("IBGE", self.cities), ("ViaCEP", self.zip_codes), ("IA", self.agent), ("transcrição", self.transcriber), ("Google", self.google), ("Redis", self.cache),
                            ("banco", self.database)):
             try:
                 await part.close()

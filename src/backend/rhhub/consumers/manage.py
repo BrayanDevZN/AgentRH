@@ -9,7 +9,8 @@ from logs import log as _log
 from topics import KafkaTopics
 
 from .consumer import TopicConsumer
-from .messages import parse_analysis, parse_email, parse_resume_vector, parse_search, parse_vacancy_vector
+from .messages import (parse_analysis, parse_chat, parse_chat_vector, parse_email, parse_resume_vector, parse_search,
+                       parse_vacancy_vector)
 
 log = _log.getChild("consumers.manage")
 
@@ -17,17 +18,20 @@ ANALYSIS_RETRIES = 3
 EMAIL_RETRIES = 2
 VECTOR_RETRIES = 3
 SEARCH_RETRIES = 3
+CHAT_RETRIES = 3
 
 
 class ConsumerManager:
-    """Monta os cinco consumers (análise, e-mail, vagas e currículos no Qdrant e histórico de buscas) e roda todos juntos.
+    """Monta os sete consumers (análise, e-mail, vagas e currículos no Qdrant, histórico de buscas e trocas do assistente
+    no banco e no Qdrant) e roda todos juntos.
 
     analyze: AnalyzeResumeService · deliver_email: DeliverEmailService · vacancy_vector: VacancyVectorService ·
-    resume_indexing: ResumeIndexingService · save_search: SaveSearchService · publisher: tem `send(topic, key, payload, partition)`.
+    resume_indexing: ResumeIndexingService · save_search: SaveSearchService · save_chat: SaveChatService ·
+    chat_vector: ChatVectorService · publisher: tem `send(topic, key, payload, partition)`.
     """
 
     def __init__(self, settings: Settings, analyze, deliver_email, vacancy_vector, resume_indexing,
-                 save_search, dead_letter_aside, publisher):
+                 save_search, save_chat, chat_vector, dead_letter_aside, publisher):
         topics = KafkaTopics.from_settings(settings)
         self.topics = topics
 
@@ -48,6 +52,13 @@ class ConsumerManager:
         async def on_search(payload: str) -> None:
             await save_search.execute(*parse_search(payload))
 
+        async def on_chat(payload: str) -> None:
+            await save_chat.execute(*parse_chat(payload))
+
+        async def on_chat_vector(payload: str) -> None:
+            action, chat_id = parse_chat_vector(payload)
+            await chat_vector.execute(action, chat_id)
+
         def build(topic: str, group: str, retries: int, handler) -> TopicConsumer:
             return TopicConsumer(settings, topic, group, retries, handler, dead_letter_aside, publisher, topics)
 
@@ -57,6 +68,8 @@ class ConsumerManager:
             build(topics.vector, topics.vector_group, VECTOR_RETRIES, on_vacancy_vector),
             build(topics.resume_vector, topics.resume_vector_group, VECTOR_RETRIES, on_resume_vector),
             build(topics.search, topics.search_group, SEARCH_RETRIES, on_search),
+            build(topics.chat, topics.chat_group, CHAT_RETRIES, on_chat),
+            build(topics.chat_vector, topics.chat_vector_group, VECTOR_RETRIES, on_chat_vector),
         ]
         self._tasks: list[asyncio.Task] = []
 

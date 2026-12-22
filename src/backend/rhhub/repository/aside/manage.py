@@ -14,10 +14,13 @@ from logs import log as _log
 
 from ..cache import CacheManager
 from ..database.operations import OperationsManager
+from .chat import ChatAside
+from .chat_file import ChatFileAside
 from .company import CompanyAside
 from .company_invitation import CompanyInvitationAside
 from .company_member import CompanyMemberAside
 from .company_photo import CompanyPhotoAside
+from .conversation import ConversationAside
 from .dead_letter import DeadLetterAside
 from .execution import ExecutionAside
 from .exec_company import ExecCompanyAside
@@ -53,6 +56,9 @@ class AsideManager:
         self.vacancy_aside = VacancyAside(cache, operations.vacancy_operations)
         self.vacancy_photo_aside = VacancyPhotoAside(cache, operations.vacancy_photo_operations)
         self.location_aside = LocationAside(cache, operations.location_operations)
+        self.conversation_aside = ConversationAside(cache, operations.conversation_operations)
+        self.chat_aside = ChatAside(cache, operations.chat_operations)
+        self.chat_file_aside = ChatFileAside(cache, operations.chat_file_operations)
         self.vacancy_invitation_aside = VacancyInvitationAside(cache, operations.vacancy_invitation_operations)
         self.resume_aside = ResumeAside(cache, operations.resume_operations)
         self.saved_resume_aside = SavedResumeAside(cache, operations.saved_resume_operations)
@@ -65,4 +71,4 @@ class AsideManager:
         self.exec_company_aside = ExecCompanyAside(cache, operations.exec_company_operations)
         self.exec_resume_aside = ExecResumeAside(cache, operations.exec_resume_operations)
         self.exec_vacancy_aside = ExecVacancyAside(cache, operations.exec_vacancy_operations)
-        log.info("Cache-aside pronto (21 tabelas)")
+        log.info("Cache-aside pronto (24 tabelas)")

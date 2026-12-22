@@ -18,6 +18,7 @@ import SearchCandidates from "@/pages/SearchCandidates"
 import SavedResumes from "@/pages/SavedResumes"
 import Register from "@/pages/Register"
 import Companies from "@/pages/Companies"
+import Assistant from "@/pages/Assistant"
 import Recommendations from "@/pages/Recommendations"
 import CompanyDetail from "@/pages/CompanyDetail"
 import Vacancies from "@/pages/Vacancies"
@@ -78,6 +79,7 @@ export default function App() {
                   <Route path="/" element={<Dashboard />} />
                   <Route path="/vagas" element={<Vacancies />} />
                   <Route path="/recomendacoes" element={<Recommendations />} />
+                  <Route path="/assistente" element={<Assistant />} />
                   <Route path="/empresas" element={<Companies />} />
                   <Route path="/empresas/:id" element={<CompanyDetail />} />
                   <Route path="/curriculos" element={<SavedResumes />} />

@@ -7,7 +7,10 @@ from .photo import PhotoOperations
 from .company import CompanyOperations
 from .company_invitation import CompanyInvitationOperations
 from .company_member import CompanyMemberOperations
+from .chat import ChatOperations
+from .chat_file import ChatFileOperations
 from .company_photo import CompanyPhotoOperations
+from .conversation import ConversationOperations
 from .location import LocationOperations
 from .dead_letter import DeadLetterOperations
 from .execution import ExecutionOperations
@@ -30,7 +33,7 @@ from .vacancy_photo import VacancyPhotoOperations
 __all__ = [
     "ExecCompanyOperations", "ExecResumeOperations", "ExecVacancyOperations", "ExecutionOperations",
     "BaseOperations", "CompanyInvitationOperations", "CompanyMemberOperations", "CompanyOperations",
-    "CompanyPhotoOperations", "LocationOperations", "DeadLetterOperations", "NotificationOperations", "OperationsManager", "PhotoOperations",
+    "ChatOperations", "ChatFileOperations", "ConversationOperations", "CompanyPhotoOperations", "LocationOperations", "DeadLetterOperations", "NotificationOperations", "OperationsManager", "PhotoOperations",
     "ResumeOperations", "SavedResumeOperations",
     "SearchOperations", "SearchResumeOperations", "SearchVacancyOperations", "UserOperations", "UserPhotoOperations",
     "VacancyInvitationOperations", "VacancyOperations", "VacancyPhotoOperations", "join_permissions", "operation",

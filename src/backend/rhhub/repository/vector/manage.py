@@ -13,6 +13,7 @@ from config.settings import Settings
 from logs import log as _log
 from utils.embeddings import Embedder, Reranker, build_embedder, build_reranker
 
+from .chat import ChatVectorStore
 from .connect import QdrantConnection
 from .resume import ResumeVectorStore
 from .vacancy import VacancyVectorStore
@@ -25,6 +26,7 @@ class VectorManager:
         self.connection, self.embedder, self.reranker = connection, embedder, reranker
         self.vacancy_vector_store = VacancyVectorStore(connection, embedder, reranker)
         self.resume_vector_store = ResumeVectorStore(connection, embedder, reranker)
+        self.chat_vector_store = ChatVectorStore(connection, embedder)
 
     @staticmethod
     def from_settings(settings: Settings) -> "VectorManager":
